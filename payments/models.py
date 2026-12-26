@@ -21,6 +21,7 @@ class Invoice(Base):
     status = Column(String(12), nullable=False, default="PENDING", index=True)
     tx_hash = Column(String(66), nullable=True)
     block_number = Column(BigInteger, nullable=True)
+    reorg_strikes = Column(Integer, nullable=False, default=0, server_default="0")  # بررسی‌های پیاپی بی‌نتیجه
     created_at = Column(BigInteger, nullable=False)
     expires_at = Column(BigInteger, nullable=False)
     # ---- تحویل فایل بعد از PAID ----

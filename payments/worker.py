@@ -102,6 +102,24 @@ async def _alert_owner_undelivered(bot: Bot, inv: Invoice, product: Product | No
         log.exception("could not alert owner about undelivered invoice %s", inv.id)
 
 
+async def _alert_owner_reverted(bot: Bot, net_key: str, invoice_ids: list[int]) -> None:
+    """مالک را خبر می‌کند که تراکنش‌های این فاکتورها در reorg از زنجیره رفته‌اند."""
+    oid = owner_id()
+    if oid is None:
+        log.error("reverted invoices %s on %s but OWNER_TELEGRAM_ID is not set", invoice_ids, net_key)
+        return
+    ids = ", ".join(f"#{i}" for i in invoice_ids)
+    text = (
+        f"♻️ برگشت reorg روی {net_key}\n"
+        f"فاکتورهای {ids} برگشتند (تراکنش دیگر در زنجیره نیست).\n"
+        "خریدار می‌تواند هش تراکنش را دوباره بفرستد؛ پرداخت دوباره بررسی می‌شود."
+    )
+    try:
+        await bot.send_message(oid, text)
+    except Exception:
+        log.exception("could not alert owner about reverted invoices %s", ids)
+
+
 def owner_id() -> int | None:
     raw = os.getenv("OWNER_TELEGRAM_ID", "").strip()
     return int(raw) if raw.isdigit() else None
@@ -113,6 +131,8 @@ async def payment_tick(bot: Bot, nets: dict[str, Network]) -> dict:
         rpc = RpcClient(net.rpc_urls)
         try:
             report[key] = await settle_tick(net, rpc)
+            if report[key].get("reverted"):
+                await _alert_owner_reverted(bot, key, report[key]["reverted"])
         except Exception as exc:  # noqa: BLE001 - یک شبکه‌ی خراب نباید بقیه‌ی شبکه‌ها را متوقف کند
             log.error("scan failed on %s: %s", key, exc)
             report[key] = {"error": str(exc)}

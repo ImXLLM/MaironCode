@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from sqlalchemy import func, select
 
 from database import get_session
-from payments.models import ConsumedTransfer, Invoice
+from payments.models import ConsumedTransfer, Invoice, ScanState
 from payments.networks import Network
 from payments.rpc import RpcClient, RpcUnavailable
 from payments.usdt import (
@@ -213,23 +213,64 @@ async def _still_on_chain(rpc: RpcClient, inv: Invoice) -> bool:
     return int(rec.get("blockNumber", "0x0"), 16) == inv.block_number
 
 
-async def _settle(tip: int, net: Network, rpc: RpcClient) -> list[int]:
+REORG_STRIKES_TO_REVERT = 3   # این‌قدر بررسی پیاپی بی‌نتیجه، قبل از برگشت فاکتور (در برابر RPC عقب‌افتاده)
+MAX_TIP_REGRESSION = 50       # اگر سر زنجیره بیش از این بلاک به عقب برگردد، اسکن این شبکه متوقف می‌شود
+
+
+async def _revert_detected(s, inv: Invoice, net: Network, now: int) -> str:
+    """برگشت اتمیک یک DETECTED که تراکنشش از زنجیره رفته است.
+
+    در همان تراکنش دیتابیس: وضعیت به PENDING (یا EXPIRED اگر مهلت گذشته)،
+    هش و بلاک پاک می‌شوند، و ردیف مصرف‌شده‌ی این فاکتور حذف می‌شود تا تراکنش
+    دوباره قابل استفاده باشد. اگر تراکنش دوباره در زنجیره بیاید، پرداخت دوباره دیده می‌شود.
+    """
+    from sqlalchemy import delete
+
+    await s.execute(delete(ConsumedTransfer).where(
+        ConsumedTransfer.chain_id == net.chain_id,
+        ConsumedTransfer.tx_hash == inv.tx_hash,
+        ConsumedTransfer.invoice_id == inv.id,
+    ))
+    old_tx = inv.tx_hash
+    inv.status = "EXPIRED" if inv.expires_at < now else "PENDING"
+    inv.tx_hash = None
+    inv.block_number = None
+    inv.reorg_strikes = 0
+    log.warning("invoice %s reverted: tx %s left the chain", inv.id, old_tx)
+    return inv.status
+
+
+async def _settle(tip: int, net: Network, rpc: RpcClient, now: int | None = None,
+                   reverted: list[int] | None = None) -> list[int]:
     """DETECTED → PAID فقط وقتی تأییدها کافی است و تراکنش هنوز روی زنجیره است.
-    اگر رسید تغییر کرده یا ناپدید شده، فاکتور PAID نمی‌شود و خطا ثبت می‌شود (fail-closed)."""
+
+    - تراکنش در همان بلاک و موفق باشد: شمارنده‌ی خطا صفر می‌شود؛ اگر تأییدها کافی است، PAID.
+    - تراکنش نباشد یا تغییر کرده باشد (reorg): شمارنده بالا می‌رود؛ بعد از چند بار پیاپی،
+      فاکتور به‌صورت اتمیک برمی‌گردد (فقط وقتی RPC ناسازگار نیست).
+    """
     paid: list[int] = []
+    out_reverted = reverted
+    now = int(time.time()) if now is None else now
     async with get_session() as s:
         rows = (await s.execute(
             select(Invoice).where(Invoice.network == net.key, Invoice.status == "DETECTED")
         )).scalars().all()
         for inv in rows:
-            if inv.block_number is None or tip - inv.block_number + 1 < net.confirmations:
+            if inv.block_number is None:
                 continue
-            if not await _still_on_chain(rpc, inv):
-                log.error("invoice %s: tx %s no longer matches block %s (reorg?); not settled",
-                          inv.id, inv.tx_hash, inv.block_number)
+            if await _still_on_chain(rpc, inv):
+                inv.reorg_strikes = 0
+                if tip - inv.block_number + 1 >= net.confirmations:
+                    inv.status = "PAID"
+                    paid.append(inv.id)
                 continue
-            inv.status = "PAID"
-            paid.append(inv.id)
+            inv.reorg_strikes = (inv.reorg_strikes or 0) + 1
+            log.error("invoice %s: tx %s not on chain at block %s (strike %s/%s)",
+                      inv.id, inv.tx_hash, inv.block_number, inv.reorg_strikes, REORG_STRIKES_TO_REVERT)
+            if inv.reorg_strikes >= REORG_STRIKES_TO_REVERT:
+                await _revert_detected(s, inv, net, now)
+                if out_reverted is not None:
+                    out_reverted.append(inv.id)
     return paid
 
 
@@ -243,12 +284,32 @@ async def _expire(now: int) -> int:
         return len(rows)
 
 
+async def _check_tip(net: Network, tip: int) -> None:
+    """سر زنجیره نباید ناگهان به عقب برگردد. اگر RPC عقب‌افتاده یا ناسازگار باشد، اسکن متوقف می‌شود.
+
+    کمی عقب‌افتادن (تا MAX_TIP_REGRESSION بلاک) مجاز است، چون RPC پشتیبان ممکن است کمی دیرتر باشد.
+    """
+    async with get_session() as s:
+        state = await s.get(ScanState, net.chain_id)
+        if state is None:
+            s.add(ScanState(chain_id=net.chain_id, last_block=tip))
+            return
+        if tip < state.last_block - MAX_TIP_REGRESSION:
+            raise PaymentError(
+                f"سر زنجیره از {state.last_block} به {tip} برگشت؛ اسکن متوقف شد تا RPC جلو بیاید"
+            )
+        state.last_block = max(state.last_block, tip)
+
+
 async def settle_tick(net: Network, rpc: RpcClient, now: int | None = None) -> dict:
-    """تأیید تأییدهای تراکنش‌های ثبت‌شده و انقضای صورتحساب‌های قدیمی."""
+    """تأیید تأییدهای تراکنش‌های ثبت‌شده، برگشت reorg، و انقضای صورتحساب‌های قدیمی."""
+    now_ts = _now() if now is None else now
     cid = await rpc.chain_id()
     if cid != net.chain_id:
         raise PaymentError(f"RPC با chainId={cid} پاسخ می‌دهد، ولی شبکه {net.chain_id} است")
     tip = await rpc.block_number()
-    paid = await _settle(tip, net, rpc)
-    expired = await _expire(_now() if now is None else now)
-    return {"network": net.key, "tip": tip, "paid": paid, "expired": expired}
+    await _check_tip(net, tip)
+    reverted: list[int] = []
+    paid = await _settle(tip, net, rpc, now=now_ts, reverted=reverted)
+    expired = await _expire(now_ts)
+    return {"network": net.key, "tip": tip, "paid": paid, "expired": expired, "reverted": reverted}
