@@ -19,8 +19,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 # کپی کل پروژه
 COPY . .
 
-# دیتابیس در مسیر قابل‌الحاق (Railway فایل‌هایเรكتبرا跇 نگه نمی‌دارد)
-# برای persistence داده‌ها، روی PostgreSQL استفاده کن (DATABASE_URL متغیر محیطی)
+# داده‌ها در دیتابیس (PostgreSQL از طریق DATABASE_URL) و فایل‌های زیپ روی volume ذخیره می‌شوند.
+# مسیر volume را در Railway روی /data بگذار و DIGITAL_STORAGE_DIR=/data/products را تنظیم کن.
 
 # دستور اجرا (همان Procfile)
 CMD ["python", "main.py"]

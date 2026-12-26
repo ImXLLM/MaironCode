@@ -18,3 +18,7 @@ tests/
 README.md
 Dockerfile
 .dockerignore
+storage/
+backup_*
+restore_*
+*.tar.gz
