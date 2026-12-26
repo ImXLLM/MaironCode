@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Dict, List
 
+from sqlalchemy import or_, select
+
 from aiogram import Router, F
 from aiogram.types import (
     KeyboardButton,
@@ -108,10 +110,10 @@ async def btn_orders(message: Message) -> None:
 async def _show_products(message: Message) -> None:
     async with get_session() as session:
         products = (
-            await session.query(Product)
-            .filter(Product.active.is_(True))
-            .all()
-        )
+            await session.execute(
+                select(Product).where(Product.active.is_(True))
+            )
+        ).scalars().all()
     if not products:
         await message.answer(
             "هیچ محصولی در فروشگاه وجود ندارد.",
@@ -182,13 +184,13 @@ async def handle_free_input(message: Message) -> None:
 async def _do_search(message: Message, query: str) -> None:
     async with get_session() as session:
         products = (
-            await session.query(Product)
-            .filter(
-                Product.active.is_(True),
-                (Product.name.contains(query)) | (Product.description.contains(query)),
+            await session.execute(
+                select(Product).where(
+                    Product.active.is_(True),
+                    or_(Product.name.contains(query), Product.description.contains(query)),
+                )
             )
-            .all()
-        )
+        ).scalars().all()
     if not products:
         await message.answer(
             f"هیچ محصولی برای «{query}» یافت نشد.",
@@ -326,11 +328,12 @@ async def _show_orders(message: Message) -> None:
     user_id = message.from_user.id
     async with get_session() as session:
         orders = (
-            await session.query(Order)
-            .filter(Order.user_id == user_id)
-            .order_by(Order.created_at.desc())
-            .all()
-        )
+            await session.execute(
+                select(Order)
+                .where(Order.user_id == user_id)
+                .order_by(Order.created_at.desc())
+            )
+        ).scalars().all()
     if not orders:
         await message.answer(
             "📦 هیچ سفارشی هنوز ثبت نشده.",
