@@ -360,12 +360,6 @@ async def on_new_category_text(message: Message, state: FSMContext) -> None:
     await _back_to_summary(message, state)
 
 
-@router.message(AddProduct.file)
-async def on_file_wrong(message: Message, state: FSMContext) -> None:
-    if message.document is None:
-        await message.answer("فایل زیپ را بفرست، نه متن یا عکس.", reply_markup=_prompt_file()[1])
-
-
 # ---------- فایل زیپ ----------
 
 @router.message(AddProduct.file, F.document)
@@ -399,6 +393,12 @@ async def on_file(message: Message, state: FSMContext) -> None:
         file_size=local.stat().st_size, zip_entries=entries,
     )
     await _send_summary(message, state)
+
+
+@router.message(AddProduct.file)
+async def on_file_wrong(message: Message, state: FSMContext) -> None:
+    if message.document is None:
+        await message.answer("فایل زیپ را بفرست، نه متن یا عکس.", reply_markup=_prompt_file()[1])
 
 
 # ---------- ورودی‌های مرحله‌ها (مشترک بین فرم و خلاصه) ----------

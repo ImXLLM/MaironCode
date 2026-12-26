@@ -772,3 +772,9 @@ def test_missing_required_fields_block_save(tmp_path):
     assert missing_required({"description": "", "image_file_id": None}) == ["توضیح", "عکس"]
     assert missing_required({"description": "ok", "image_file_id": None}) == ["عکس"]
     assert missing_required({"description": "ok", "image_file_id": "P"}) == []
+
+
+def test_document_handler_runs_before_text_fallback():
+    """فایل زیپ نباید توسط راهنمای «فایل زیپ بفرست» قورت داده شود (ترتیب هندلرها)."""
+    names = [h.callback.__name__ for h in owner_mod.router.message.handlers]
+    assert names.index("on_file") < names.index("on_file_wrong")
