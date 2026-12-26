@@ -25,7 +25,7 @@ from payments.usdt import (
 )
 
 INVOICE_TTL_SECS = 1800       # ۳۰ دقیقه، مثل 0x
-LOG_CHUNK_BLOCKS = 500        # محدودیت eth_getLogs
+LOG_CHUNK_BLOCKS = 100        # محدودیت eth_getLogs
 
 
 def _now() -> int:

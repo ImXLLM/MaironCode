@@ -41,7 +41,7 @@ def load_networks() -> dict[str, Network]:
         networks["bsc"] = Network(
             key="bsc",
             chain_id=56,
-            rpc_url=os.getenv("BSC_RPC_URL", "https://bsc-dataseed.binance.org"),
+            rpc_url=os.getenv("BSC_RPC_URL", "https://bsc-rpc.publicnode.com"),
             deposit_address=bsc_deposit,
             confirmations=int(os.getenv("BSC_CONFIRMATIONS", "15")),
             tokens=(BSC_USDT,),
