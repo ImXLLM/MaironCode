@@ -3,6 +3,10 @@
 .venv/
 venv/
 
+# دیتابیس محلی
+*.db
+*.sqlite3
+
 # پایتون
 __pycache__/
 *.pyc
