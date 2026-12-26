@@ -136,10 +136,14 @@ def test_mcp_nonlocal_http_bind_is_refused():
     mcp_server.assert_bind_allowed("stdio", "0.0.0.0")               # stdio هاست ندارد
 
 
+SKIP_DIRS = {".git", ".hg", ".venv", "venv", "__pycache__", "tests",
+             "node_modules", ".tox", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".hypothesis"}
+
+
 def _repo_files(suffixes: tuple[str, ...]) -> list[Path]:
     out = []
     for path in ROOT.rglob("*"):
-        if ".git" in path.parts or "tests" in path.parts or "__pycache__" in path.parts:
+        if SKIP_DIRS.intersection(path.parts):
             continue
         if path.is_file() and path.suffix in suffixes:
             out.append(path)

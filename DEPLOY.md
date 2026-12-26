@@ -29,7 +29,7 @@
 | `AI_BUDGET_USD_PER_DAY` | اختیاری (پیش‌فرض `10`) | سقف هزینه روزانه چت AI روی کلید مالک؛ `0` یعنی بدون سقف. قیمت مدل: `AI_PRICE_IN_PER_MTOK` / `AI_PRICE_OUT_PER_MTOK` |
 | `TELEGRAM_MIN_INTERVAL_SECONDS` / `TELEGRAM_GLOBAL_RATE_PER_SEC` | اختیاری (پیش‌فرض `0` = خاموش) | تراتل آپدیت‌های ورودی (فاز ۶): فاصله حداقل هر کاربر / نرخ سراسری پردازش |
 | `MONITOR_INTERVAL_SECONDS` (پیش‌فرض `30`)، `MONITOR_PAYMENT_STALE_SECONDS` (پیش‌فرض `120`)، `MONITOR_PAYMENT_OK_STALE_SECONDS` (پیش‌فرض `90`)، `MONITOR_BACKUP_STALE_SECONDS` (پیش‌فرض `7200`)، `MONITOR_FULL_BACKUP_STALE_SECONDS` (پیش‌فرض `1209600`) | اختیاری | آستانه‌های هشدار مانیتورینگ فاز ۷؛ فرمان مالک: `/status` |
-| `RETENTION_ENABLED` (پیش‌فرض `0`)، `RETENTION_EXPIRED_DAYS` (`90`)، `RETENTION_EVENTS_DAYS` (`365`)، `RETENTION_FSM_DAYS` (`30`)، `RETENTION_ARCHIVE_DIR` | اختیاری | نگهداری داده فاز ۸؛ آرشیو سرد رویدادها/فاکتورهای EXPIRED (فایل در پوشه محصول ← داخل بک‌آپ کامل) |
+| `RETENTION_ENABLED` (پیش‌فرض `0`)، `RETENTION_EXPIRED_DAYS` (`90`)، `RETENTION_EVENTS_DAYS` (`365`)، `RETENTION_FSM_DAYS` (`30`)، `RETENTION_AI_USAGE_DAYS` (`2`، حداقل `2`)، `RETENTION_ARCHIVE_DIR` | اختیاری | نگهداری داده فاز ۸؛ آرشیو سرد رویدادها/فاکتورهای EXPIRED (فایل در پوشه محصول ← داخل بک‌آپ کامل)؛ پاک‌سازی `ai_usage` کهنه همیشه فعال است |
 | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` | اسم سرویس دیتابیس باید دقیقاً `Postgres` باشد |
 | `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` | اختیاری (پیش‌فرض ۵/۵) | فقط PostgreSQL؛ سایز connection pool بات |
 | `DEPOSIT_ADDRESS_BSC` | آدرس عمومی ولت دریافت | **فقط آدرس عمومی**، هرگز کلید خصوصی |

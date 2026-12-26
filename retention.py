@@ -6,15 +6,18 @@
 2. فاکتورهای EXPIRED قدیمی (پیش‌فرض: مهلتشان بیش از ۹۰ روز گذشته) هم اول رویدادهایشان
    آرشیو می‌شود، بعد خود فاکتور حذف. فاکتوری که PaymentIssue یا ConsumedTransfer به آن
    ارجاع می‌دهد دست‌نخورده می‌ماند (رجوع دستی/پشتیبانی ممکن است لازم شود).
-3. ردیف‌های FSM خالی‌مانده‌ی قدیمی (پیش‌فرض ۳۰ روز) همیشه پاک می‌شوند — state مکالمه
+3. ردیف‌های `ai_usage` قدیمی‌تر از پنجره‌ی نگهداری (پیش‌فرض: فقط امروز و دیروزِ محلی
+   فروشگاه می‌مانند؛ حداقل ۲ روز) پاک می‌شوند — سهمیه و سقف بودجه فقط به روز جاری
+   نیاز دارند و چک فاصله‌ی فراخوانی به ردیف دیروز هم احتیاج دارد؛ داده‌ی مالی نیست.
+4. ردیف‌های FSM خالی‌مانده‌ی قدیمی (پیش‌فرض ۳۰ روز) همیشه پاک می‌شوند — state مکالمه
    داده‌ی مالی نیست.
-4. گزارش رشد: شمار ردیف هر جدول + حجم دیتابیس به‌صورت خط لاگ ساخت‌یافته (مقایسه در فاز ۱۱).
+5. گزارش رشد: شمار ردیف هر جدول + حجم دیتابیس به‌صورت خط لاگ ساخت‌یافته (مقایسه در فاز ۱۱).
 
 ایمنی حذف: بک‌آپ کامل فقط فایل‌های سطح بالای پوشه محصول را برمی‌دارد، پس فایل آرشیو
 مستقیم داخل همان پوشه نوشته می‌شود تا خودکار داخل بک‌آپ کامل بیفتد. صادرات و حذف در دو
 فاز جدا هستند: اگر صادرات در هر نقطه شکست بخورد (دیسک پر، مجوز)، هیچ ردیفی حذف نمی‌شود.
 عملیات مالیِ حذف با RETENTION_ENABLED=1 روشن می‌شود (پیش‌فرض خاموش = فقط شمارش و لاگ)؛
-پاک‌سازی FSM و گزارش رشد همیشه فعال‌اند.
+پاک‌سازی `ai_usage`/FSM و گزارش رشد همیشه فعال‌اند (غیرمالی‌اند).
 """
 import asyncio
 import gzip
@@ -27,10 +30,10 @@ from pathlib import Path
 
 from sqlalchemy import delete, func, select
 
-from database import Base, FsmState, get_session
+from database import AiUsage, Base, FsmState, get_session
 from payments import catalog
 from payments.models import ConsumedTransfer, Invoice, InvoiceEvent, PaymentIssue
-from timeutil import now_ts
+from timeutil import now_ts, to_local
 
 log = logging.getLogger("retention")
 
@@ -185,6 +188,29 @@ async def prune_stale_fsm_states(before_ts: int) -> int:
         return res.rowcount or 0
 
 
+async def prune_stale_ai_usage(before_day: int) -> int:
+    """حذف دسته‌ای ردیف‌های ai_usage با day < before_day (ترتیب روز/شناسه).
+
+    دسته‌ای حذف می‌شود تا بک‌لاگ احتمالی (اگر مدتی prune اجرا نشده باشد) در یک
+    تراکنش بزرگ قفل ایجاد نکند.
+    """
+    deleted = 0
+    while True:
+        async with get_session() as s:
+            ids = list((await s.execute(
+                select(AiUsage.id)
+                .where(AiUsage.day < before_day)
+                .order_by(AiUsage.day, AiUsage.id)
+                .limit(BATCH))).scalars().all())
+            if not ids:
+                break
+            res = await s.execute(delete(AiUsage).where(AiUsage.id.in_(ids)))
+            deleted += res.rowcount or 0
+    if deleted:
+        log.info("retention pruned stale ai_usage rows=%s before_day=%s", deleted, before_day)
+    return deleted
+
+
 async def growth_report() -> dict:
     """شمار ردیف هر جدول + حجم دیتابیس (برای مقایسه‌ی ماهانه‌ی فاز ۱۱)."""
     from database import engine
@@ -220,6 +246,11 @@ async def run_retention_once(now: int | None = None) -> dict:
 
     fsm_cutoff = now - _env_int("RETENTION_FSM_DAYS", 30) * DAY
     summary["fsm_pruned"] = await prune_stale_fsm_states(fsm_cutoff)
+
+    # ai_usage: فقط سهمیه/سقفِ روز جاری + چک فاصله‌ی بین‌نیمه‌شبی لازم است؛ حداقل ۲ روز نگه دار.
+    ai_keep_days = max(2, _env_int("RETENTION_AI_USAGE_DAYS", 2))
+    ai_cutoff_day = to_local(now).toordinal() - ai_keep_days + 1
+    summary["ai_usage_pruned"] = await prune_stale_ai_usage(ai_cutoff_day)
 
     expired_cutoff = now - _env_int("RETENTION_EXPIRED_DAYS", 90) * DAY
     events_cutoff = now - _env_int("RETENTION_EVENTS_DAYS", 365) * DAY

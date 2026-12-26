@@ -8,10 +8,14 @@ ROOT = Path(__file__).resolve().parent.parent
 ENV_ALLOWLIST = {"SHOP_TIMEZONE"}
 
 
+SKIP_DIRS = {".git", ".hg", ".venv", "venv", "__pycache__", "tests",
+             "node_modules", ".tox", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".hypothesis"}
+
+
 def _code_env_names() -> set[str]:
     names = set()
     for path in ROOT.rglob("*.py"):
-        if ".git" in path.parts or "tests" in path.parts or "__pycache__" in path.parts:
+        if SKIP_DIRS.intersection(path.parts):
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
         names.update(re.findall(r"""getenv\(\s*["']([A-Z_0-9]+)["']""", text))

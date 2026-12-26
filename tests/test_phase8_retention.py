@@ -10,9 +10,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import database
 import retention
-from database import FsmState
+from database import AiUsage, FsmState
 from payments.models import Invoice, InvoiceEvent, PaymentIssue
 from retention import DAY
+from timeutil import to_local
 
 T = 2_000_000_000  # «امروزِ» ثابت برای تست‌های تابع‌مستقیم
 
@@ -121,6 +122,51 @@ async def test_fsm_prune_removes_only_stale(db):
         await s.commit()
     assert await retention.prune_stale_fsm_states(T - 30 * DAY) == 1
     assert await _count(db, FsmState) == 1
+
+
+async def test_ai_usage_prune_keeps_today_and_yesterday_in_batches(db):
+    today = to_local(T).toordinal()
+    stale_count = retention.BATCH + 5  # بیش از یک بچ ← حلقه‌ی حذف دسته‌ای باید همه را بردارد
+    async with db() as s:
+        s.add_all([AiUsage(user_id=900_000 + i, day=today - 10, calls=1) for i in range(stale_count)])
+        s.add_all([
+            AiUsage(user_id=1, day=today - 2, calls=1),   # مرز: حذف می‌شود (قبل از cutoff)
+            AiUsage(user_id=1, day=today - 1, calls=1),   # دیروز: می‌ماند (چک فاصله‌ی بین‌نیمه‌شبی)
+            AiUsage(user_id=1, day=today, calls=1),       # امروز: می‌ماند (سهمیه/بودجه)
+        ])
+        await s.commit()
+
+    assert await retention.prune_stale_ai_usage(today - 1) == stale_count + 1
+    async with db() as s:
+        days = set((await s.execute(select(AiUsage.day))).scalars().all())
+    assert days == {today - 1, today}
+
+
+async def test_run_once_prunes_ai_usage_even_when_financial_disabled(db, monkeypatch):
+    from timeutil import now_ts
+
+    now = now_ts()
+    today = to_local(now).toordinal()
+    await _invoice(db, status="EXPIRED", expires_at=now - 100 * DAY, events_at=[now - 100 * DAY])
+    async with db() as s:
+        s.add_all([
+            AiUsage(user_id=1, day=today - 10, calls=1),
+            AiUsage(user_id=1, day=today - 2, calls=1),
+            AiUsage(user_id=1, day=today - 1, calls=1),
+            AiUsage(user_id=1, day=today, calls=1),
+        ])
+        await s.commit()
+    monkeypatch.delenv("RETENTION_ENABLED", raising=False)
+    monkeypatch.setenv("RETENTION_AI_USAGE_DAYS", "0")  # زیر حداقل ۲ clamp می‌شود
+
+    summary = await retention.run_retention_once(now=now)
+
+    assert summary["enabled"] is False
+    assert summary["ai_usage_pruned"] == 2
+    assert await _count(db, Invoice) == 1  # مالی در dry-run دست‌نخورده می‌ماند
+    async with db() as s:
+        days = set((await s.execute(select(AiUsage.day))).scalars().all())
+    assert days == {today - 1, today}
 
 
 async def test_growth_report_counts_and_size(db):
