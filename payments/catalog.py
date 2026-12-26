@@ -17,6 +17,25 @@ DEFAULT_STORAGE_DIR = os.getenv(
 )
 
 
+def image_dir() -> Path:
+    """پوشه‌ی عکس‌ها: کنار پوشه‌ی فایل‌های زیپ (مثلاً /data/images)، یا IMAGE_STORAGE_DIR."""
+    explicit = os.getenv("IMAGE_STORAGE_DIR")
+    if explicit:
+        return Path(explicit)
+    return Path(DEFAULT_STORAGE_DIR).parent / "images"
+
+
+async def store_image(bot, file_id: str, target_dir: Path | None = None) -> str:
+    """عکس تلگرام را دانلود و روی دیسک ذخیره می‌کند. مسیر فایل را برمی‌گرداند."""
+    target = Path(target_dir) if target_dir else image_dir()
+    target.mkdir(parents=True, exist_ok=True)
+    tg_file = await bot.get_file(file_id)
+    ext = Path(tg_file.file_path or "").suffix.lower() or ".jpg"
+    dest = target / f"{uuid.uuid4().hex}{ext}"
+    await bot.download_file(tg_file.file_path, destination=dest)
+    return str(dest)
+
+
 async def add_digital_product(
     name: str,
     price_usdt: str,
@@ -26,6 +45,7 @@ async def add_digital_product(
     license_text: Optional[str] = None,
     storage_dir: str = DEFAULT_STORAGE_DIR,
     image_file_id: Optional[str] = None,
+    image_path: Optional[str] = None,
 ) -> Product:
     name = (name or "").strip()
     if not name:
@@ -70,6 +90,7 @@ async def add_digital_product(
             version=version,
             license_text=license_text,
             image_file_id=image_file_id,
+            image_path=image_path,
         )
         s.add(product)
         await s.flush()

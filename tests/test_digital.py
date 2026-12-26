@@ -674,3 +674,71 @@ async def test_mcp_exposes_image_and_fields(db):
     assert d["image_file_id"] == "IMG-M"
     assert d["price_usdt"] == 5.0 and d["version"] == "1.1" and d["license"] == "شخصی"
     assert d["description"] == "کامل"
+
+
+# ---------- بک‌آپ کامل: زیپ + عکس + دیتابیس ----------
+
+async def test_full_backup_includes_zips_and_images_and_restores_them(db, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import tarfile as _tar
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    store = tmp_path / "store"
+    images = tmp_path / "images"
+    monkeypatch.setattr(backup_mod.catalog, "DEFAULT_STORAGE_DIR", str(store))
+    monkeypatch.setenv("IMAGE_STORAGE_DIR", str(images))
+
+    p = await add_digital_product("با عکس", "9", _zip(tmp_path), storage_dir=str(store))
+    async with db() as s:  # محصولی که عکسش فقط شناسه‌ی تلگرام دارد (مثل محصول قدیمی)
+        row = await s.get(Product, p.id)
+        row.image_file_id = "TG-FILE-1"
+        await s.commit()
+
+    bot = MagicMock()
+    bot.get_file = AsyncMock(return_value=SimpleNamespace(file_path="photos/cover.jpg"))
+    bot.download_file = AsyncMock(side_effect=lambda fp, destination: Path(destination).write_bytes(b"IMGDATA"))
+    kept = {}
+
+    async def keep(chat_id, document, caption):
+        kept["path"] = tmp_path / "sent.tar.gz"
+        kept["path"].write_bytes(Path(document.path).read_bytes())
+
+    bot.send_document = AsyncMock(side_effect=keep)
+    result = await backup_mod.run_backup_once(bot, OWNER)
+    assert result["missing"] == []
+
+    with _tar.open(kept["path"], "r:gz") as tar:
+        names = tar.getnames()
+    assert "db.json" in names
+    assert any(n.startswith("files/products/") and n.endswith(".zip") for n in names)
+    assert any(n.startswith("files/images/") and n.endswith(".jpg") for n in names)
+
+    # بازیابی روی دیتابیس خالی
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    eng2 = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'r.db'}")
+    monkeypatch.setattr(database, "engine", eng2)
+    monkeypatch.setattr(database, "async_session", async_sessionmaker(bind=eng2, expire_on_commit=False))
+    await init_db()
+    r_store, r_img = tmp_path / "r_store", tmp_path / "r_img"
+    await backup_mod.restore_archive(kept["path"], storage_dir=r_store, image_dir=r_img)
+    async with database.async_session() as s:
+        prod = (await s.execute(select(Product))).scalars().one()
+    assert Path(prod.file_path).exists() and Path(prod.file_path).parent == r_store
+    assert Path(prod.image_path).read_bytes() == b"IMGDATA"
+    assert prod.image_file_id == "TG-FILE-1"
+    await eng2.dispose()
+
+
+async def test_image_download_failure_is_reported_in_backup(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    monkeypatch.setenv("IMAGE_STORAGE_DIR", str(tmp_path / "img"))
+    monkeypatch.setattr(backup_mod.catalog, "DEFAULT_STORAGE_DIR", str(tmp_path / "s"))
+    p = await add_digital_product("عکس خراب", "9", _zip(tmp_path), storage_dir=str(tmp_path / "s"))
+    async with db() as s:
+        row = await s.get(Product, p.id)
+        row.image_file_id = "GONE"
+        await s.commit()
+    bot = MagicMock()
+    bot.get_file = AsyncMock(side_effect=RuntimeError("file expired"))
+    bot.send_document = AsyncMock()
+    result = await backup_mod.run_backup_once(bot, OWNER)
+    assert any("عکس" in m for m in result["missing"])

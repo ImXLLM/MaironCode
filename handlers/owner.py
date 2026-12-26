@@ -19,10 +19,13 @@ from sqlalchemy import select
 
 from backup import run_backup_once
 from database import Product, get_session
-from payments.catalog import add_digital_product
+import logging
+
+from payments.catalog import add_digital_product, store_image
 from payments.usdt import PaymentError
 
 router = Router()
+log = logging.getLogger("owner")
 
 MAX_FILE_BYTES = 20 * 1024 * 1024  # سقف دانلود بات تلگرام
 LICENSES = {"personal": "استفاده شخصی", "commercial": "استفاده تجاری"}
@@ -193,6 +196,10 @@ async def on_setimage_photo(message: Message, state: FSMContext) -> None:
             await message.answer("محصول پیدا نشد.")
         else:
             product.image_file_id = message.photo[-1].file_id
+            try:
+                product.image_path = await store_image(message.bot, product.image_file_id)
+            except Exception:  # noqa: BLE001 - شناسه‌ی تلگرام کافی است؛ بک‌آپ بعداً دوباره تلاش می‌کند
+                log.exception("store_image failed for product %s", product.id)
             await s.commit()
             await message.answer(f"✅ عکس «{product.name}» ذخیره شد.")
     await state.clear()
@@ -361,6 +368,12 @@ async def on_callback(cb: CallbackQuery, state: FSMContext) -> None:
 
 async def _confirm(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
+    image_path = None
+    if data.get("image_file_id"):
+        try:
+            image_path = await store_image(message.bot, data["image_file_id"])
+        except Exception:  # noqa: BLE001
+            log.exception("store_image failed during product creation")
     try:
         product = await add_digital_product(
             name=data["name"],
@@ -370,6 +383,7 @@ async def _confirm(message: Message, state: FSMContext) -> None:
             version=data.get("version"),
             license_text=data.get("license"),
             image_file_id=data.get("image_file_id"),
+            image_path=image_path,
         )
     except PaymentError as exc:
         await message.answer(f"⚠️ ثبت نشد: {exc}\nاز /addproduct دوباره شروع کن.")

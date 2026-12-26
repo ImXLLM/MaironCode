@@ -1,7 +1,9 @@
 """خرید محصول دیجیتال با USDT: /shop (لیست) و /buy <شناسه> [شبکه] (صورتحساب)."""
+from pathlib import Path
+
 from aiogram import Router
 from aiogram.filters import Command, CommandObject
-from aiogram.types import Message
+from aiogram.types import FSInputFile, Message
 from sqlalchemy import select
 
 from database import Product, get_session
@@ -37,7 +39,9 @@ async def send_digital_catalog(message: Message) -> None:
             f"🛍 {p.id}. {p.name}{ver}\n💰 {format_micro(p.price_usdt_micro)} USDT"
             f"{lic}{desc}\n\nخرید: /buy {p.id}"
         )
-        if p.image_file_id:
+        if p.image_path and Path(p.image_path).exists():
+            await message.answer_photo(photo=FSInputFile(p.image_path), caption=caption[:1024])
+        elif p.image_file_id:
             await message.answer_photo(photo=p.image_file_id, caption=caption[:1024])
         else:
             await message.answer(caption)
