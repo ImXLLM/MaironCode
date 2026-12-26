@@ -3,7 +3,7 @@
 تاریخچه مکالمه به ازای هر کاربر در حافظه نگه داشته می‌شود.
 برای نگهداری دائمی/مقیاس‌پذیر، این دیکشنری را با دیتابیس جایگزین کن.
 """
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import Message
 from openai import AsyncOpenAI
@@ -12,8 +12,16 @@ from config import OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_MODEL
 
 router = Router()
 
-# کلاینت غیرهمزمان OpenAI (با هر سرویس سازگار کار می‌کند)
-client = AsyncOpenAI(api_key=OPENAI_API_KEY, base_url=OPENAI_BASE_URL)
+# کلاینت غیرهمزمان OpenAI (با هر سرویس سازگار کار می‌کند).
+# اگر کلید تنظیم نشده باشد، با مقدار جایگزین ساخته می‌شود تا import با خطا مواجه
+# نشود؛ هندلر در زمان اجرا وجودِ کلید را بررسی می‌کند و پیام مناسب می‌دهد.
+try:
+    client = AsyncOpenAI(
+        api_key=OPENAI_API_KEY or "missing-api-key",
+        base_url=OPENAI_BASE_URL,
+    )
+except Exception:
+    client = None
 
 # تاریخچه مکالمه در حافظه: user_id -> لیست پیام‌ها
 _history: dict[int, list[dict[str, str]]] = {}
@@ -37,8 +45,8 @@ async def cmd_clear(message: Message) -> None:
     await message.answer("🧹 تاریخچه مکالمه پاک شد.")
 
 
-# ~Command() باعث می‌شود دستورات (/start و ...) اینجا پردازش نشوند
-@router.message(~Command())
+# پیام‌هایی که با «/» شروع می‌شوند (دستورات) اینجا پردازش نمی‌شوند
+@router.message(F.text, ~F.text.startswith("/"))
 async def chat_handler(message: Message) -> None:
     if not OPENAI_API_KEY:
         await message.answer("⚠️ کلید API تنظیم نشده. فایل .env را ببین.")

@@ -17,6 +17,14 @@ SYSTEM_PROMPT = (
 )
 
 
+# ساخت Dispatcher در سطح ماژول (برای تست‌پذیری و استفاده مجدد)
+dp = Dispatcher()
+
+# اتصال هندلرها (ترتیب مهم است: common قبل از chat)
+dp.include_router(common.router)
+dp.include_router(chat.router)
+
+
 async def main() -> None:
     if not BOT_TOKEN:
         raise RuntimeError(
@@ -24,11 +32,6 @@ async def main() -> None:
         )
 
     bot = Bot(token=BOT_TOKEN)
-    dp = Dispatcher()
-
-    # اتصال هندلرها (ترتیب مهم است: common قبل از chat)
-    dp.include_router(common.router)
-    dp.include_router(chat.router)
 
     print("✅ Bot started. Press Ctrl+C to stop.")
     await dp.start_polling(bot)
