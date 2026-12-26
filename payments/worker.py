@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import time
 
 from aiogram import Bot
 from aiogram.types import FSInputFile
@@ -17,6 +16,8 @@ from payments.models import Invoice
 from payments.networks import Network, load_networks
 from payments.rpc import RpcClient
 from payments.service import settle_tick
+from payments.timeline import record_event
+from timeutil import now_ts
 
 log = logging.getLogger("payments")
 
@@ -103,6 +104,7 @@ async def _quarantine_stale(bot: Bot, now: int) -> int:
         for inv in rows:
             inv.delivery_attempts = MAX_DELIVERY_ATTEMPTS  # دیگر خودکار تلاش نمی‌شود
             inv.delivery_error = "نامشخص: ارسال شاید انجام شده؛ بررسی دستی"
+            record_event(s, inv.id, "DELIVERY_STUCK", "", now)
             product = await s.get(Product, inv.product_id) if inv.product_id else None
             stuck.append((inv.id, inv.user_id, product))
     for inv_id, user_id, product in stuck:
@@ -117,7 +119,7 @@ async def deliver_paid(bot: Bot, now: int | None = None) -> int:
     بنابراین کرش وسط کار حداکثر یک فایل را «نامشخص» می‌گذارد و هیچ فایلی دوبار خودکار فرستاده نمی‌شود.
     تعداد موفق را برمی‌گرداند.
     """
-    now = int(time.time()) if now is None else now
+    now = now_ts() if now is None else now
     await _quarantine_stale(bot, now)
     delivered = 0
     for inv_id in await _due_ids():
@@ -134,6 +136,7 @@ async def deliver_paid(bot: Bot, now: int | None = None) -> int:
                 inv.delivery_claimed_at = None
                 inv.delivery_error = str(exc)[:500]
                 log.warning("delivery failed for invoice %s: %s", inv.id, exc)
+                record_event(s, inv.id, "DELIVERY_FAILED", str(exc)[:150], now)
                 if inv.delivery_attempts == MAX_DELIVERY_ATTEMPTS:
                     # آخرین تلاش شکست خورد: خریدار پول داده و فایل نگرفته. مالک باید خبردار شود.
                     await _alert_owner_undelivered(bot, inv, product, exc)
@@ -141,6 +144,7 @@ async def deliver_paid(bot: Bot, now: int | None = None) -> int:
             inv.delivered_at = now
             inv.delivery_error = None
             inv.delivery_claimed_at = None
+            record_event(s, inv.id, "DELIVERED", "", now)
             delivered += 1
     return delivered
 
@@ -224,13 +228,13 @@ async def payment_tick(bot: Bot, nets: dict[str, Network]) -> dict:
             await rpc.aclose()
     report["delivered"] = await deliver_paid(bot)
     errors = [f"{k}: {v['error']}" for k, v in report.items() if isinstance(v, dict) and "error" in v]
-    await record_beat(int(time.time()), error="; ".join(errors) or None)
+    await record_beat(now_ts(), error="; ".join(errors) or None)
     return report
 
 
 async def _safe_beat(error: str) -> None:
     try:
-        await record_beat(int(time.time()), error=error)
+        await record_beat(now_ts(), error=error)
     except Exception:
         log.exception("could not record heartbeat")
 

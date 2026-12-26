@@ -3,8 +3,6 @@
 کارهای محصول، فروش، بک‌آپ در همان هندلرهای قبلی می‌مانند؛ این فایل ورودی پنل،
 تیکت‌های باز و جستجوی خریدار را اضافه می‌کند. همه‌ی بخش‌ها فقط برای مالک هستند.
 """
-from datetime import UTC
-
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -34,6 +32,7 @@ from payments.models import Invoice
 from payments.networks import load_networks
 from payments.treasury import read_balances
 from payments.usdt import format_micro
+from timeutil import fmt_local, now_ts
 
 router = Router()
 TICKET_LIST_LIMIT = 10
@@ -172,17 +171,11 @@ async def show_health(message: Message, state: FSMContext) -> None:
     if not is_owner(message.from_user.id):
         await message.answer(DENIED, reply_markup=main_menu_keyboard(message.from_user.id))
         return
-    import time
-    from datetime import datetime
-
-    def fmt(ts: int | None) -> str:
-        return datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%d %H:%M:%S UTC") if ts else "—"
-
-    st = await read_status(int(time.time()))
+    st = await read_status(now_ts())
     lines = [
         f"🩺 ربات پرداخت: {HEALTH_ICON[st.state]} {st.state}",
-        f"آخرین ضربان: {fmt(st.last_beat)}",
-        f"آخرین اجرای بدون خطا: {fmt(st.last_ok)}",
+        f"آخرین ضربان: {fmt_local(st.last_beat, with_zone=True)}",
+        f"آخرین اجرای بدون خطا: {fmt_local(st.last_ok, with_zone=True)}",
     ]
     if st.last_error:
         lines.append(f"آخرین خطا: {st.last_error}")

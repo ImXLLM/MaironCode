@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from config import OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_MODEL, SHOP_NAME
 from handlers.keyboards import AiChat, ai_keyboard, main_menu_keyboard
+from timeutil import describe_now, now_ts, to_local
 
 router = Router()
 
@@ -41,12 +42,10 @@ def _bound(store: dict) -> None:
 
 def _allow_call(user_id: int, now: float | None = None) -> str | None:
     """اگر مجاز است None، وگرنه متن دلیل رد را برمی‌گرداند. قبل از هر فراخوانی مدل بررسی می‌شود."""
-    import time
-
-    now = time.time() if now is None else now
+    now = float(now_ts()) if now is None else now
     if now - _last_call.get(user_id, 0.0) < MIN_SECONDS_BETWEEN:
         return "⏳ لطفاً چند ثانیه صبر کنید و دوباره بپرسید."
-    day = int(now // 86400)
+    day = to_local(int(now)).toordinal()  # سقف روزانه با نیمه‌شب محلی فروشگاه ریست می‌شود
     day_seen, count = _day_calls.get(user_id, (day, 0))
     if day_seen != day:
         count = 0
@@ -89,23 +88,22 @@ def _format_catalog(rows: list) -> str:
         price_txt = f"{price / 1_000_000:g} USDT" if price else "قیمت نامشخص"
         if p.sale_price_usdt_micro and p.price_usdt_micro:
             price_txt += f" (قیمت اصلی {p.price_usdt_micro / 1_000_000:g})"
-        desc = (p.description or "").replace("\n", " ").strip()[:MAX_DESC_CHARS]
+        desc = " ".join((p.description or "").split())[:MAX_DESC_CHARS]  # یک خط برای هر محصول
         extras = []
         if p.version:
             extras.append(f"نسخه {p.version}")
         if p.tags:
             extras.append(f"برچسب‌ها: {p.tags}")
         meta = f" [{'، '.join(extras)}]" if extras else ""
-        lines.append(f"- {p.name} — {price_txt}{meta}: {desc}")
+        name = " ".join((p.name or "").split())
+        lines.append(f"- {name} — {price_txt}{meta}: {desc}")
     return "\n".join(lines)
 
 
 async def _catalog_text() -> str:
-    import time
-
     from database import Product, get_session
 
-    now = time.time()
+    now = float(now_ts())
     if now - float(_catalog_cache["at"]) < CATALOG_CACHE_SECS:
         return str(_catalog_cache["text"])
     async with get_session() as s:
@@ -152,18 +150,20 @@ async def build_system_prompt() -> str:
     catalog = await _catalog_text()
     return (
         RULES.format(shop=SHOP_NAME)
+        + f"\n\nزمان:\n{describe_now()}"
         + f"\n\nفهرست محصولات فعال:\n{catalog}"
     )
 
 
 _MD_MARKS = re.compile(r"\*\*|__|`|\*")
-_MD_HEAD = re.compile(r"^\s*#{1,6}\s*", re.MULTILINE)
+_MD_HEAD = re.compile(r"^[ \t]*#{1,6}[ \t]*", re.MULTILINE)
 
 
 def _plain(text: str) -> str:
     """حذف علامت‌های مارک‌داون که مدل ممکن است بنویسد؛ پیام به‌صورت متن ساده ارسال می‌شود."""
     text = _MD_HEAD.sub("", _MD_MARKS.sub("", text))
-    return "\n".join(line.rstrip() for line in text.splitlines()).strip()
+    # فقط \n خط جدید تلگرام است؛ splitlines کاراکترهایی مثل \x1e را هم خط جدید حساب می‌کند
+    return "\n".join(line.rstrip() for line in text.split("\n")).strip()
 
 
 def _trim(history: list[dict[str, str]]) -> None:
@@ -219,16 +219,28 @@ async def fallback_text(message: Message, state: FSMContext) -> None:
 
 
 def _split(text: str, limit: int = 4000) -> list[str]:
-    """متن را به بخش‌های کوچک‌تر از محدودیت تلگرام می‌شکند."""
+    """متن را به بخش‌های کوچک‌تر یا مساوی محدودیت تلگرام می‌شکند.
+
+    خطی که خودش از حد بزرگ‌تر است، بریده می‌شود؛ وگرنه تلگرام پیام را رد می‌کند.
+    """
     if len(text) <= limit:
         return [text]
-    parts, current = [], ""
+    parts: list[str] = []
+    current = ""
     for line in text.split("\n"):
-        if len(current) + len(line) + 1 > limit:
+        while len(line) > limit:
+            if current:
+                parts.append(current)
+                current = ""
+            parts.append(line[:limit])
+            line = line[limit:]
+        if not current:
+            current = line
+        elif len(current) + len(line) + 1 > limit:
             parts.append(current)
             current = line
         else:
-            current = f"{current}\n{line}" if current else line
+            current = f"{current}\n{line}"
     if current:
         parts.append(current)
     return parts

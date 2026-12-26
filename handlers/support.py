@@ -12,8 +12,6 @@
 from __future__ import annotations
 
 import logging
-import time
-from datetime import UTC, datetime
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject
@@ -36,6 +34,7 @@ from handlers.keyboards import (
     owner_id,
 )
 from handlers.owner import is_owner
+from timeutil import fmt_local, now_ts
 
 router = Router()
 log = logging.getLogger("support")
@@ -61,11 +60,11 @@ class OwnerReply(StatesGroup):
 
 
 def _now() -> int:
-    return int(time.time())
+    return now_ts()
 
 
 def _fmt_time(ts: int) -> str:
-    return datetime.fromtimestamp(ts, tz=UTC).strftime("%m-%d %H:%M")
+    return fmt_local(ts)
 
 
 def parse_ticket_id(data: str | None) -> int | None:

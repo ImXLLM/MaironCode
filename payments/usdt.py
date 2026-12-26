@@ -16,7 +16,7 @@ JITTER_MIN = 1                    # 0.000001 USDT (کم‌ترین کسری)
 JITTER_MAX = 9_999                # 0.009999 USDT (کمتر از یک سنت)
 TRANSFER_TOPIC0 = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 
-_ADDR_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
+_ADDR_RE = re.compile(r"0x[0-9a-fA-F]{40}")  # fullmatch لازم است؛ $ با خط جدید انتهایی هم تطبیق می‌دهد
 
 
 class PaymentError(ValueError):
@@ -29,9 +29,14 @@ def usdt_to_micro(amount: str) -> int:
         d = Decimal(str(amount))
     except (InvalidOperation, TypeError, ValueError):
         raise PaymentError(f"مبلغ نامعتبر: {amount!r}")
-    if not d.is_finite() or d <= 0:
+    if not d.is_finite():
+        raise PaymentError("مبلغ باید عدد معتبر باشد")
+    if d <= 0:
         raise PaymentError("مبلغ باید مثبت باشد")
-    micro = d * MICRO
+    try:
+        micro = d * MICRO
+    except ArithmeticError:  # نماهای بسیار بزرگ مثل 1E1000000 خطای Overflow می‌دهند
+        raise PaymentError(f"مبلغ نامعتبر: {amount!r}")
     if micro != micro.to_integral_value():
         raise PaymentError("مبلغ نباید بیش از ۶ رقم اعشار داشته باشد")
     return int(micro)
@@ -53,7 +58,7 @@ def jitter_from_random(r: int) -> int:
 
 
 def is_valid_address(addr: str | None) -> bool:
-    return bool(addr and _ADDR_RE.match(addr))
+    return bool(addr and _ADDR_RE.fullmatch(addr))
 
 
 def normalize_address(addr: str) -> str:

@@ -21,8 +21,9 @@ from database import Product, ProductImage, get_session
 from handlers.card import format_card, product_fields
 from payments.catalog import effective_price_micro
 from payments.networks import load_networks
-from payments.service import INVOICE_TTL_SECS, create_invoice, verify_tx_hash
+from payments.service import create_invoice, verify_tx_hash
 from payments.usdt import PaymentError, format_micro
+from timeutil import fmt_local, fmt_remaining, now_ts
 
 router = Router()
 log = logging.getLogger("buy")
@@ -208,7 +209,6 @@ async def start_purchase(answer, user_id: int, product_id: int, net_key: str | N
         await answer(f"⚠️ {exc}")
         return
 
-    minutes = INVOICE_TTL_SECS // 60
     await answer(
         "🧾 صورتحساب شما\n\n"
         f"📦 محصول: {product.name}\n"
@@ -218,7 +218,7 @@ async def start_purchase(answer, user_id: int, product_id: int, net_key: str | N
         f"⚠️ دقیقاً همین مبلغ (با همین اعشار) را فقط روی شبکه‌ی {net.key.upper()} و توکن {token.symbol} بفرستید.\n"
         "مبلغ‌های دیگر یا شبکه‌ی دیگر پذیرفته نمی‌شوند.\n\n"
         f"🔖 کد پیگیری: {inv.tracking_code or '—'}\n"
-        f"⏳ مهلت پرداخت: {minutes} دقیقه\n\n"
+        f"⏳ مهلت پرداخت تا {fmt_local(inv.expires_at, with_zone=True)} ({fmt_remaining(inv.expires_at - now_ts())} مانده)\n\n"
         "بعد از پرداخت، دکمه‌ی «📤 ارسال هش تراکنش» را بزنید و هش (TxHash) را بفرستید.\n"
         "فایل بعد از تأیید شبکه برایتان ارسال می‌شود.\n"
         "اگر پرداخت اشتباه انجام شد، «🆘 مشکل دارم» را بزنید و کد پیگیری بگیرید.",

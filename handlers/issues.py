@@ -5,7 +5,6 @@
 /track کد  وضعیت را نشان می‌دهد.
 """
 import logging
-import time
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject
@@ -22,6 +21,8 @@ from payments.models import Invoice, PaymentIssue
 from payments.networks import load_networks
 from payments.rpc import RpcClient, RpcUnavailable
 from payments.service import TX_HASH_RE, new_tracking_code
+from payments.timeline import STATUS_TEXT, record_event, render_timeline, timeline_for
+from timeutil import fmt_local, fmt_remaining, now_ts
 
 router = Router()
 log = logging.getLogger("issues")
@@ -69,7 +70,7 @@ async def start_issue(cb: CallbackQuery, state: FSMContext) -> None:
 @router.message(IssueReport.waiting_hash, F.text)
 async def receive_issue_hash(message: Message, state: FSMContext) -> None:
     tx = (message.text or "").strip().lower()
-    if not TX_HASH_RE.match(tx):
+    if not TX_HASH_RE.fullmatch(tx):
         await message.answer("هش نامعتبر است. هش باید ۶۶ کاراکتر و با 0x شروع شود. دوباره بفرستید یا /cancel.")
         return
     data = await state.get_data()
@@ -97,11 +98,12 @@ async def receive_issue_hash(message: Message, state: FSMContext) -> None:
         await message.answer("بررسی تراکنش انجام نشد. دوباره تلاش کنید یا به پشتیبانی خبر دهید.")
         return
 
-    now = int(time.time())
+    now = now_ts()
     async with get_session() as s:
         code = await new_tracking_code(s)
         s.add(PaymentIssue(tracking_code=code, user_id=user_id, invoice_id=inv.id, tx_hash=tx,
                            reason=diag.reason, detail=diag.detail, status="OPEN", created_at=now))
+        record_event(s, inv.id, "ISSUE_REPORTED", code, now)
     await state.clear()
     await message.answer(
         f"🔖 کد پیگیری شما: {code}\n\n"
@@ -123,19 +125,40 @@ async def cmd_track(message: Message, command: CommandObject) -> None:
     if not code:
         await message.answer("فرمت: /track کد_پیگیری  (مثلاً /track PG3FA91C02)")
         return
+    owner = is_owner(message.from_user.id)
     async with get_session() as s:
         issue = (await s.execute(select(PaymentIssue).where(PaymentIssue.tracking_code == code))).scalar_one_or_none()
-    owner = is_owner(message.from_user.id)
-    if issue is None or (not owner and issue.user_id != message.from_user.id):
+        if issue is None:
+            inv = (await s.execute(select(Invoice).where(Invoice.tracking_code == code))).scalar_one_or_none()
+            if inv is None or (not owner and inv.user_id != message.from_user.id):
+                await message.answer("کدی با این مشخصات پیدا نشد.")
+                return
+            events = await timeline_for(s, inv.id)
+            await message.answer(_invoice_status_text(inv, events, now_ts()))
+            return
+    if not owner and issue.user_id != message.from_user.id:
         await message.answer("کدی با این مشخصات پیدا نشد.")
         return
     status = "حل شد ✅" if issue.status == "RESOLVED" else "در حال بررسی"
     await message.answer(
         f"🔖 کد پیگیری: {issue.tracking_code}\n"
+        f"ثبت شده: {fmt_local(issue.created_at)}\n"
         f"وضعیت: {status}\n"
         f"دلیل: {REASON_TEXT.get(issue.reason, issue.reason)}\n"
         f"جزئیات: {issue.detail}"
     )
+
+
+def _invoice_status_text(inv: Invoice, events: list, now: int) -> str:
+    """وضعیت فعلی صورتحساب به‌همراه تایم‌لاین کامل آن، با زمان محلی فروشگاه."""
+    lines = [
+        f"🔖 کد پیگیری صورتحساب: {inv.tracking_code}",
+        f"وضعیت فعلی: {STATUS_TEXT.get(inv.status, inv.status)}",
+    ]
+    if inv.status == "PENDING":
+        lines.append(f"مهلت پرداخت تا {fmt_local(inv.expires_at, with_zone=True)} ({fmt_remaining(inv.expires_at - now)} مانده)")
+    lines += ["", "تایم‌لاین:", render_timeline(events)]
+    return "\n".join(lines)
 
 
 @router.message(Command("resolve"))

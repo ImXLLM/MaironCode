@@ -25,6 +25,7 @@ class Invoice(Base):
     tracking_code = Column(String(16), nullable=True, unique=True)  # کد پیگیری که خریدار در گزارش مشکل می‌فرستد
     created_at = Column(BigInteger, nullable=False)
     expires_at = Column(BigInteger, nullable=False)
+    paid_at = Column(BigInteger, nullable=True)  # زمان تأیید شبکه؛ گزارش فروش بر اساس این زمان است
     # ---- تحویل فایل بعد از PAID ----
     delivered_at = Column(BigInteger, nullable=True)
     delivery_claimed_at = Column(BigInteger, nullable=True)  # صف تحویل: قبل از ارسال ثبت می‌شود
@@ -84,3 +85,14 @@ class ScanState(Base):
 
     chain_id = Column(Integer, primary_key=True)
     last_block = Column(BigInteger, nullable=False)
+
+
+class InvoiceEvent(Base):
+    """تاریخچه‌ی هر صورتحساب: هر تغییر مهم یک ردیف است و هرگز ویرایش یا حذف نمی‌شود."""
+    __tablename__ = "invoice_events"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    invoice_id = Column(Integer, nullable=False, index=True)
+    at = Column(BigInteger, nullable=False)
+    kind = Column(String(24), nullable=False)
+    detail = Column(Text, nullable=False, default="")

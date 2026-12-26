@@ -11,7 +11,6 @@ from __future__ import annotations
 import logging
 import re
 import secrets
-import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -21,6 +20,7 @@ from database import get_session
 from payments.models import ConsumedTransfer, Invoice, ScanState
 from payments.networks import Network
 from payments.rpc import RpcClient, RpcUnavailable
+from payments.timeline import record_event
 from payments.usdt import (
     PaymentError,
     decode_transfer_log,
@@ -29,16 +29,17 @@ from payments.usdt import (
     normalize_address,
     raw_to_micro,
 )
+from timeutil import now_ts
 
 log = logging.getLogger("payments.service")
 INVOICE_TTL_SECS = 1800       # ۳۰ دقیقه
 MAX_OPEN_INVOICES_PER_USER = 3  # سقف فاکتور PENDING برای هر کاربر؛ جلوی تمام شدن فضای مبلغ‌ها را می‌گیرد
 CLOCK_SKEW_SECS = 60          # تحمل اختلاف ساعت بین بلاک و سرور
-TX_HASH_RE = re.compile(r"^0x[0-9a-fA-F]{64}$")
+TX_HASH_RE = re.compile(r"0x[0-9a-fA-F]{64}")  # fullmatch لازم است؛ $ با خط جدید انتهایی هم تطبیق می‌دهد
 
 
 def _now() -> int:
-    return int(time.time())
+    return now_ts()
 
 
 async def new_tracking_code(s) -> str:
@@ -105,6 +106,7 @@ async def create_invoice(
         )
         s.add(inv)
         await s.flush()
+        record_event(s, inv.id, "CREATED", f"مبلغ {format_micro(expected)} {token.symbol}", now)
         return inv
 
 
@@ -125,7 +127,7 @@ async def verify_tx_hash(
 ) -> VerifyOutcome:
     """هش تراکنشی که خریدار فرستاده را دقیقاً بررسی می‌کند."""
     tx = (tx_hash or "").strip().lower()
-    if not TX_HASH_RE.match(tx):
+    if not TX_HASH_RE.fullmatch(tx):
         raise PaymentError("هش نامعتبر است. هش باید ۶۶ کاراکتر و با 0x شروع شود.")
 
     async with get_session() as s:
@@ -209,6 +211,7 @@ async def verify_tx_hash(
         fresh.status = "DETECTED"
         fresh.tx_hash = tx
         fresh.block_number = block
+        record_event(s, invoice_id, "DETECTED", tx)
         s.add(ConsumedTransfer(
             chain_id=net.chain_id, tx_hash=tx, log_index=log_index, token=token.symbol,
             to_address=deposit, amount_raw=str(raw), block_number=block, invoice_id=invoice_id,
@@ -247,6 +250,7 @@ async def _revert_detected(s, inv: Invoice, net: Network, now: int) -> str:
     inv.tx_hash = None
     inv.block_number = None
     inv.reorg_strikes = 0
+    record_event(s, inv.id, "REVERTED", old_tx, now)
     log.warning("invoice %s reverted: tx %s left the chain", inv.id, old_tx)
     return inv.status
 
@@ -261,7 +265,7 @@ async def _settle(tip: int, net: Network, rpc: RpcClient, now: int | None = None
     """
     paid: list[int] = []
     out_reverted = reverted
-    now = int(time.time()) if now is None else now
+    now = now_ts() if now is None else now
     async with get_session() as s:
         rows = (await s.execute(
             select(Invoice).where(Invoice.network == net.key, Invoice.status == "DETECTED")
@@ -273,6 +277,8 @@ async def _settle(tip: int, net: Network, rpc: RpcClient, now: int | None = None
                 inv.reorg_strikes = 0
                 if tip - inv.block_number + 1 >= net.confirmations:
                     inv.status = "PAID"
+                    inv.paid_at = now
+                    record_event(s, inv.id, "PAID", f"{tip - inv.block_number + 1} تأیید", now)
                     paid.append(inv.id)
                 continue
             inv.reorg_strikes = (inv.reorg_strikes or 0) + 1
@@ -292,6 +298,7 @@ async def _expire(now: int) -> int:
         )).scalars().all()
         for inv in rows:
             inv.status = "EXPIRED"
+            record_event(s, inv.id, "EXPIRED", "", now)
         return len(rows)
 
 

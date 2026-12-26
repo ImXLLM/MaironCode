@@ -1,5 +1,6 @@
 # سقف نسخه‌ی major برای جلوگیری از تغییرات ناخواسته؛ Pillow و cryptography حداقل نسخه‌ی امن دارند.
 aiogram>=3.7.0,<4
+tzdata>=2024.1   # پایگاه منطقه‌های زمانی؛ روی ایمیج slim لازم است
 openai>=1.30.0,<3
 python-dotenv>=1.0.0,<2
 sqlalchemy[asyncio]>=2.0.30,<3

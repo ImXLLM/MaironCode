@@ -29,6 +29,7 @@ import database
 import payments.models  # noqa: F401  (ثبت جدول‌های پرداخت روی Base)
 from database import Base, Product
 from payments import catalog
+from timeutil import SHOP_TZ
 
 log = logging.getLogger("backup")
 
@@ -154,7 +155,7 @@ def decrypt_file(src: Path, dst: Path, key: bytes) -> Path:
 
 
 async def run_backup_once(bot: Bot, owner_id: int) -> dict:
-    stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%d-%H%M")
+    stamp = dt.datetime.now(SHOP_TZ).strftime("%Y%m%d-%H%M")
     tmp = Path(tempfile.mkdtemp(prefix="backup_"))
     try:
         image_failed = await ensure_product_images(bot)

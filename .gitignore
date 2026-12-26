@@ -26,3 +26,6 @@ backups/
 *.enc
 *.tar.gz
 *.tar
+
+# Hypothesis cache (property tests)
+.hypothesis/

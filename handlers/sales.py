@@ -5,13 +5,10 @@
 - «در انتظار»: فاکتورهای PENDING و DETECTED (پرداخت دیده شده ولی هنوز تأیید نهایی نشده).
 - «منقضی»: فاکتورهایی که مهلت پرداختشان گذشته و پرداخت نشده است.
 - «تحویل‌نشده»: PAID با delivered_at خالی. این‌ها باید بررسی شوند و در صورت نیاز با «خریدهای من» دوباره ارسال شوند.
-- بازه‌ها بر اساس زمان پرداخت نیستند، بر اساس زمان ساخت فاکتور (created_at) هستند؛ همه به وقت UTC.
+- بازه‌ها بر اساس زمان تأیید پرداخت (paid_at) هستند و «امروز» از نیمه‌شب منطقه‌ی زمانی فروشگاه شروع می‌شود.
 - محصول حذف‌شده با نام «حذف‌شده» نمایش داده می‌شود و در آمار محصول‌ها جداگانه شمرده می‌شود.
 """
 from __future__ import annotations
-
-import time
-from datetime import UTC, datetime
 
 from aiogram import F, Router
 from aiogram.filters import Command
@@ -24,6 +21,7 @@ from handlers.keyboards import BTN_SALES
 from handlers.owner import is_owner
 from payments.models import Invoice
 from payments.usdt import format_micro
+from timeutil import SHOP_TZ, fmt_local, local_midnight_ts, now_ts
 
 router = Router()
 
@@ -35,20 +33,25 @@ TELEGRAM_LIMIT = 4000
 
 
 def _fmt_time(ts: int) -> str:
-    return datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%d %H:%M")
+    return fmt_local(ts, with_zone=True)
+
+
+def _paid_time(inv) -> int:
+    """زمان فروش: وقت تأیید شبکه. برای فاکتورهای قدیمی که paid_at ندارند، زمان ساخت."""
+    return inv.paid_at or inv.created_at
 
 
 def _window_totals(paid_rows, since: int | None) -> tuple[int, int]:
     count = total = 0
     for inv in paid_rows:
-        if since is None or inv.created_at >= since:
+        if since is None or _paid_time(inv) >= since:
             count += 1
             total += inv.expected_micro
     return count, total
 
 
 async def build_sales_report(now: int | None = None) -> str:
-    now = int(time.time()) if now is None else now
+    now = now_ts() if now is None else now
     async with get_session() as s:
         paid_rows = (await s.execute(select(Invoice).where(Invoice.status == "PAID"))).scalars().all()
         pending = (await s.execute(select(func.count(Invoice.id))
@@ -65,6 +68,7 @@ async def build_sales_report(now: int | None = None) -> str:
         )).all()
 
     all_count, all_total = _window_totals(paid_rows, None)
+    today_count, today_total = _window_totals(paid_rows, local_midnight_ts(now))
     day_count, day_total = _window_totals(paid_rows, now - DAY)
     week_count, week_total = _window_totals(paid_rows, now - 7 * DAY)
 
@@ -85,9 +89,11 @@ async def build_sales_report(now: int | None = None) -> str:
 
     avg = all_total // all_count if all_count else 0
     lines = [
-        "📊 گزارش فروش (وقت UTC)",
+        f"📊 گزارش فروش ({SHOP_TZ.key})",
+        f"الان: {fmt_local(now)}",
         "",
         f"همه‌ی زمان: {all_count} فروش، درآمد {format_micro(all_total)} USDT",
+        f"امروز (از نیمه‌شب محلی): {today_count} فروش، {format_micro(today_total)} USDT",
         f"۷ روز گذشته: {week_count} فروش، {format_micro(week_total)} USDT",
         f"۲۴ ساعت گذشته: {day_count} فروش، {format_micro(day_total)} USDT",
         f"میانگین هر فروش: {format_micro(avg)} USDT",
@@ -111,7 +117,7 @@ async def build_sales_report(now: int | None = None) -> str:
     for inv, product in recent:
         name = product.name if product else "حذف‌شده"
         flag = "" if inv.delivered_at else " ⚠️ تحویل‌نشده"
-        lines.append(f"• #{inv.id} {name} — {format_micro(inv.expected_micro)} USDT — {_fmt_time(inv.created_at)}{flag}")
+        lines.append(f"• #{inv.id} {name} — {format_micro(inv.expected_micro)} USDT — {_fmt_time(_paid_time(inv))}{flag}")
     if not recent:
         lines.append("هنوز فروشی ثبت نشده است.")
 
