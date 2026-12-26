@@ -27,9 +27,25 @@ class Network:
     deposit_address: str
     confirmations: int
     tokens: tuple[Token, ...]
+    rpc_fallbacks: tuple[str, ...] = ()
+
+    @property
+    def rpc_urls(self) -> tuple[str, ...]:
+        """آدرس اصلی و پشتیبان‌ها، به ترتیب استفاده."""
+        return (self.rpc_url, *self.rpc_fallbacks)
 
 
 BSC_USDT = Token(symbol="USDT", address="0x55d398326f99059fF775485246999027B3197955", decimals=18)
+
+
+def _fallbacks(raw: str) -> tuple[str, ...]:
+    """فهرست آدرس‌های پشتیبان از متغیر با کاما؛ تکراری‌ها و خالی‌ها حذف می‌شوند."""
+    seen: list[str] = []
+    for part in raw.split(","):
+        url = part.strip()
+        if url and url not in seen:
+            seen.append(url)
+    return tuple(seen)
 
 
 def load_networks() -> dict[str, Network]:
@@ -42,6 +58,7 @@ def load_networks() -> dict[str, Network]:
             key="bsc",
             chain_id=56,
             rpc_url=os.getenv("BSC_RPC_URL", "https://bsc-rpc.publicnode.com"),
+            rpc_fallbacks=_fallbacks(os.getenv("BSC_RPC_FALLBACK_URLS", "https://bsc-dataseed.bnbchain.org")),
             deposit_address=bsc_deposit,
             confirmations=int(os.getenv("BSC_CONFIRMATIONS", "15")),
             tokens=(BSC_USDT,),

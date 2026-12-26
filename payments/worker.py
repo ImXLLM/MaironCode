@@ -107,7 +107,7 @@ def owner_id() -> int | None:
 async def payment_tick(bot: Bot, nets: dict[str, Network]) -> dict:
     report: dict = {}
     for key, net in nets.items():
-        rpc = RpcClient(net.rpc_url)
+        rpc = RpcClient(net.rpc_urls)
         try:
             report[key] = await settle_tick(net, rpc)
         except Exception as exc:  # noqa: BLE001 - یک شبکه‌ی خراب نباید بقیه‌ی شبکه‌ها را متوقف کند

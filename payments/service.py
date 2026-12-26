@@ -20,7 +20,7 @@ from sqlalchemy import func, select
 from database import get_session
 from payments.models import ConsumedTransfer, Invoice
 from payments.networks import Network
-from payments.rpc import RpcClient
+from payments.rpc import RpcClient, RpcUnavailable
 from payments.usdt import (
     PaymentError,
     decode_transfer_log,
@@ -136,7 +136,7 @@ async def verify_tx_hash(
         raise PaymentError("توکن این صورتحساب فعال نیست.")
     deposit = normalize_address(net.deposit_address)
 
-    rpc = rpc_factory(net.rpc_url)
+    rpc = rpc_factory(net.rpc_urls)
     try:
         cid = await rpc.chain_id()
         if cid != net.chain_id:
@@ -168,6 +168,8 @@ async def verify_tx_hash(
             seen_amounts.append(format_micro(micro) if micro is not None else str(raw))
             if micro == inv.expected_micro:
                 matches.append((int(log["logIndex"], 16), raw))
+    except RpcUnavailable:
+        return VerifyOutcome("pending", "شبکه‌ی پرداخت موقتاً در دسترس نیست. چند دقیقه بعد دوباره هش را بفرستید.")
     finally:
         await rpc.aclose()
 
