@@ -22,12 +22,31 @@ class Invoice(Base):
     tx_hash = Column(String(66), nullable=True)
     block_number = Column(BigInteger, nullable=True)
     reorg_strikes = Column(Integer, nullable=False, default=0, server_default="0")  # بررسی‌های پیاپی بی‌نتیجه
+    tracking_code = Column(String(16), nullable=True, unique=True)  # کد پیگیری که خریدار در گزارش مشکل می‌فرستد
     created_at = Column(BigInteger, nullable=False)
     expires_at = Column(BigInteger, nullable=False)
     # ---- تحویل فایل بعد از PAID ----
     delivered_at = Column(BigInteger, nullable=True)
     delivery_attempts = Column(Integer, nullable=False, default=0, server_default="0")
     delivery_error = Column(Text, nullable=True)
+
+
+class PaymentIssue(Base):
+    """گزارش مشکل پرداخت: خریدار با کد پیگیری و هش تراکنش، مشکل را ثبت می‌کند.
+
+    وضعیت فاکتور را تغییر نمی‌دهد؛ فقط تشخیص را ثبت و مالک را خبر می‌کند.
+    """
+    __tablename__ = "payment_issues"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    tracking_code = Column(String(16), nullable=False, unique=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    invoice_id = Column(Integer, nullable=True, index=True)
+    tx_hash = Column(String(66), nullable=True)
+    reason = Column(String(24), nullable=False)
+    detail = Column(Text, nullable=False)
+    status = Column(String(10), nullable=False, default="OPEN")   # OPEN / RESOLVED
+    created_at = Column(BigInteger, nullable=False)
 
 
 class ConsumedTransfer(Base):

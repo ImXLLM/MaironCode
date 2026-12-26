@@ -41,6 +41,16 @@ def _now() -> int:
     return int(time.time())
 
 
+async def new_tracking_code(s) -> str:
+    """کد پیگیری یکتا مثل PG3FA91C02 (۸ کاراکتر هگز)، که در فاکتور یا گزارش مشکل استفاده نشده باشد."""
+    for _ in range(10):
+        code = "PG" + secrets.token_hex(4).upper()
+        taken = (await s.execute(select(Invoice.id).where(Invoice.tracking_code == code))).first()
+        if taken is None:
+            return code
+    raise PaymentError("ساخت کد پیگیری انجام نشد، دوباره تلاش کنید")
+
+
 async def create_invoice(
     user_id: int,
     base_micro: int,
@@ -91,6 +101,7 @@ async def create_invoice(
             status="PENDING",
             created_at=now,
             expires_at=now + ttl,
+            tracking_code=await new_tracking_code(s),
         )
         s.add(inv)
         await s.flush()

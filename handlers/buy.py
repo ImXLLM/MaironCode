@@ -217,16 +217,19 @@ async def start_purchase(answer, user_id: int, product_id: int, net_key: str | N
         f"📥 آدرس: {net.deposit_address}\n\n"
         f"⚠️ دقیقاً همین مبلغ (با همین اعشار) را فقط روی شبکه‌ی {net.key.upper()} و توکن {token.symbol} بفرستید.\n"
         "مبلغ‌های دیگر یا شبکه‌ی دیگر پذیرفته نمی‌شوند.\n\n"
+        f"🔖 کد پیگیری: {inv.tracking_code or '—'}\n"
         f"⏳ مهلت پرداخت: {minutes} دقیقه\n\n"
         "بعد از پرداخت، دکمه‌ی «📤 ارسال هش تراکنش» را بزنید و هش (TxHash) را بفرستید.\n"
-        "فایل بعد از تأیید شبکه برایتان ارسال می‌شود.",
+        "فایل بعد از تأیید شبکه برایتان ارسال می‌شود.\n"
+        "اگر پرداخت اشتباه انجام شد، «🆘 مشکل دارم» را بزنید و کد پیگیری بگیرید.",
         reply_markup=pay_keyboard(inv.id),
     )
 
 
 def pay_keyboard(invoice_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="📤 ارسال هش تراکنش", callback_data=f"pay:{invoice_id}")
+        InlineKeyboardButton(text="📤 ارسال هش تراکنش", callback_data=f"pay:{invoice_id}"),
+        InlineKeyboardButton(text="🆘 مشکل دارم", callback_data=f"iss:{invoice_id}"),
     ]])
 
 
