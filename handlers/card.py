@@ -34,8 +34,6 @@ def format_card(f: dict[str, Any]) -> str:
     tags = tags_line(f.get("tags"))
     if tags:
         lines.append(f"\n{tags}")
-    if f.get("id") is not None:
-        lines.append(f"\nخرید: /buy {f['id']}")
     return "\n".join(lines)
 
 

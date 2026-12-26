@@ -3,7 +3,8 @@ from pathlib import Path
 
 from aiogram import Router
 from aiogram.filters import Command, CommandObject
-from aiogram.types import FSInputFile, InputMediaPhoto, Message
+from aiogram import F
+from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Message
 from sqlalchemy import or_, select
 from sqlalchemy.orm import selectinload
 
@@ -42,19 +43,28 @@ async def _gallery_sources(product: Product) -> list:
     return sources[:10]
 
 
+def buy_keyboard(product_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🛒 خرید با USDT", callback_data=f"buy:{product_id}")
+    ]])
+
+
 async def send_product_card(message: Message, product: Product, category_name: str | None) -> None:
+    """کارت محصول با عکس و دکمه‌ی خرید. آلبوم عکس دکمه نمی‌گیرد، پس دکمه پیام جدا می‌شود."""
     text = format_card(product_fields(product, category_name))
     sources = await _gallery_sources(product)
+    kb = buy_keyboard(product.id)
     if not sources:
-        await message.answer(text)
+        await message.answer(text, reply_markup=kb)
     elif len(sources) == 1:
-        await message.answer_photo(photo=sources[0], caption=text[:1024])
+        await message.answer_photo(photo=sources[0], caption=text[:1024], reply_markup=kb)
     else:
         media = [
             InputMediaPhoto(media=src, caption=text[:1024] if i == 0 else None)
             for i, src in enumerate(sources)
         ]
         await message.answer_media_group(media=media)
+        await message.answer("👇 برای خرید:", reply_markup=kb)
 
 
 async def _digital_rows(extra_where=None) -> list[tuple[Product, str | None]]:
@@ -125,41 +135,56 @@ async def cmd_buy(message: Message, command: CommandObject) -> None:
     if not args or not args[0].isdigit():
         await message.answer("فرمت درست: /buy شناسه_محصول  (مثلاً /buy 1)")
         return
+    net_key = args[1].lower() if len(args) > 1 else None
+    await start_purchase(message.answer, message.from_user.id, int(args[0]), net_key)
 
+
+@router.callback_query(F.data.startswith("buy:"))
+async def on_buy_button(cb: CallbackQuery) -> None:
+    await cb.answer()
+    try:
+        product_id = int(cb.data.split(":", 1)[1])
+    except ValueError:
+        return
+    await start_purchase(cb.message.answer, cb.from_user.id, product_id, None)
+
+
+async def start_purchase(answer, user_id: int, product_id: int, net_key: str | None) -> None:
+    """صورتحساب می‌سازد و برای کاربر می‌فرستد؛ هم از /buy و هم از دکمه‌ی خرید."""
     nets = load_networks()
     if not nets:
-        await message.answer("فروشگاه پرداخت فعال نیست.")
+        await answer("فروشگاه پرداخت فعال نیست.")
         return
-    net_key = args[1].lower() if len(args) > 1 else next(iter(nets))
-    net = nets.get(net_key)
+    key = net_key or next(iter(nets))
+    net = nets.get(key)
     if net is None:
-        await message.answer(f"شبکه‌ی «{net_key}» فعال نیست. شبکه‌های فعال: {', '.join(nets)}")
+        await answer(f"شبکه‌ی «{key}» فعال نیست. شبکه‌های فعال: {', '.join(nets)}")
         return
 
     async with get_session() as s:
-        product = await s.get(Product, int(args[0]))
+        product = await s.get(Product, product_id)
     if (
         product is None or not product.active or product.product_type != "digital"
         or product.price_usdt_micro is None
     ):
-        await message.answer("این محصول برای فروش در دسترس نیست. لیست را با /shop ببینید.")
+        await answer("این محصول برای فروش در دسترس نیست. لیست را با /shop ببینید.")
         return
 
     token = net.tokens[0]
     try:
         inv = await create_invoice(
-            user_id=message.from_user.id,
+            user_id=user_id,
             base_micro=effective_price_micro(product),
             net=net,
             token=token,
             product_id=product.id,
         )
     except PaymentError as exc:
-        await message.answer(f"⚠️ {exc}")
+        await answer(f"⚠️ {exc}")
         return
 
     minutes = INVOICE_TTL_SECS // 60
-    await message.answer(
+    await answer(
         "🧾 صورتحساب شما\n\n"
         f"📦 محصول: {product.name}\n"
         f"💰 مبلغ دقیق: {format_micro(inv.expected_micro)} {token.symbol}\n"
@@ -168,5 +193,5 @@ async def cmd_buy(message: Message, command: CommandObject) -> None:
         f"⚠️ دقیقاً همین مبلغ را (با همین اعشار) و فقط روی شبکه‌ی {net.key.upper()} و توکن {token.symbol} بفرستید.\n"
         f"مبلغ‌های دیگر یا شبکه‌ی دیگر پذیرفته نمی‌شوند.\n\n"
         f"⏳ مهلت پرداخت: {minutes} دقیقه\n"
-        f"پس از تأیید شبکه، فایل به‌صورت خودکار برایتان ارسال می‌شود."
+        "پس از تأیید شبکه، فایل به‌صورت خودکار برایتان ارسال می‌شود."
     )

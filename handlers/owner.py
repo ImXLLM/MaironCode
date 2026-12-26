@@ -626,7 +626,7 @@ async def _confirm(message: Message, state: FSMContext, active: bool) -> None:
     await _cleanup(state)
     status = "منتشر شد ✅" if active else "به‌صورت پیش‌نویس ذخیره شد 📝 (با /products منتشرش کن)"
     await message.answer(
-        f"محصول {status}\nشناسه: {product.id}\nخریداران با /buy {product.id} می‌خرند."
+        f"محصول {status}\nشناسه: {product.id}\nخریداران با دکمه‌ی «🛒 خرید با USDT» زیر کارت محصول می‌خرند."
     )
 
 

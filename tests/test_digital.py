@@ -677,7 +677,7 @@ async def test_shop_sends_photo_when_available(db, monkeypatch):
     m.answer_photo.assert_awaited_once()
     assert m.answer_photo.await_args.kwargs["photo"] == "IMG-1"
     caption = m.answer_photo.await_args.kwargs["caption"]
-    assert "توضیح کامل" in caption and "5" in caption and "/buy" in caption
+    assert "توضیح کامل" in caption and "5" in caption and "/buy" not in caption
     assert m.answer.await_count == 1  # محصول بی‌عکس به‌صورت متن
 
 
@@ -778,3 +778,10 @@ def test_document_handler_runs_before_text_fallback():
     """فایل زیپ نباید توسط راهنمای «فایل زیپ بفرست» قورت داده شود (ترتیب هندلرها)."""
     names = [h.callback.__name__ for h in owner_mod.router.message.handlers]
     assert names.index("on_file") < names.index("on_file_wrong")
+
+
+def test_buy_keyboard_has_callback_for_product():
+    from handlers.buy import buy_keyboard
+    btn = buy_keyboard(7).inline_keyboard[0][0]
+    assert btn.callback_data == "buy:7"
+    assert "خرید" in btn.text
