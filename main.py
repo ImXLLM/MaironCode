@@ -10,7 +10,8 @@ from aiogram import Bot, Dispatcher
 
 from config import BOT_TOKEN
 from database import init_db
-from handlers import chat, common, shop
+from handlers import buy, chat, common, shop
+from payments.worker import run_payment_loop
 
 # لاگ‌گیری برای مشاهده بهتر رویدادها (مفید در اجرای واقعی و دیباگ)
 logging.basicConfig(
@@ -24,6 +25,7 @@ dp = Dispatcher()
 
 # اتصال هندلرها (ترتیب مهم است: common (دستورات) و shop (فروشگاه) قبل از chat)
 dp.include_router(common.router)
+dp.include_router(buy.router)
 dp.include_router(shop.router)
 dp.include_router(chat.router)
 
@@ -39,8 +41,12 @@ async def main() -> None:
 
     bot = Bot(token=BOT_TOKEN)
 
+    payment_task = asyncio.create_task(run_payment_loop(bot))
     print("✅ Bot started. Press Ctrl+C to stop.")
-    await dp.start_polling(bot)
+    try:
+        await dp.start_polling(bot)
+    finally:
+        payment_task.cancel()
 
 
 if __name__ == "__main__":

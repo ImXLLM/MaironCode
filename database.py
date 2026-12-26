@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import AsyncIterator, Optional
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -30,6 +31,7 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import DeclarativeBase, relationship
 
 # مسیر دیتابیس: در همان مسیر پروژه (و در Railway/Render قابل تغییر با متغیر DB_URL)
@@ -75,6 +77,16 @@ class Product(Base):
     category_id: Optional[int] = Column(ForeignKey("categories.id"), nullable=True)
     active: bool = Column(Boolean, default=True)
     created_at: DateTime = Column(DateTime, default=func.now())
+
+    # ---- فیلدهای محصول دیجیتال (فروش کد به‌صورت فایل زیپ) ----
+    product_type = Column(String(10), nullable=False, default="physical", server_default="physical")
+    price_usdt_micro = Column(BigInteger, nullable=True)   # قیمت به میکرو-USDT (NULL = فروش با USDT ندارد)
+    file_path = Column(Text, nullable=True)                # کپی محلی فایل در پوشه‌ی خصوصی
+    r2_key = Column(String(255), nullable=True)            # کلید فایل در Cloudflare R2 (برای فایل‌های بزرگ)
+    file_size = Column(BigInteger, nullable=True)
+    version = Column(String(20), nullable=True)
+    license_text = Column(Text, nullable=True)
+    long_description = Column(Text, nullable=True)
 
     category = relationship("Category", back_populates="products")
     order_items = relationship("OrderItem", back_populates="product")
@@ -122,10 +134,40 @@ async_session = async_sessionmaker(
 )
 
 
+async def _add_missing_columns(conn) -> None:
+    """ستون‌های تعریف‌شده در مدل که در جدول موجود نیستند را اضافه می‌کند.
+
+    create_all فقط جدول جدید می‌سازد؛ این تابع برای دیتابیس‌های قدیمی لازم است.
+    فقط ستون‌هایی اضافه می‌شوند که NULL پذیرند یا مقدار پیش‌فرض سمت سرور دارند.
+    """
+    def _missing(sync_conn):
+        insp = inspect(sync_conn)
+        out = []
+        for table in Base.metadata.sorted_tables:
+            if not insp.has_table(table.name):
+                continue
+            existing = {c["name"] for c in insp.get_columns(table.name)}
+            out.extend((table, col) for col in table.columns if col.name not in existing)
+        return out
+
+    for table, col in await conn.run_sync(_missing):
+        if not col.nullable and col.server_default is None:
+            raise RuntimeError(
+                f"ستون {table.name}.{col.name} باید NULL پذیر باشد یا مقدار پیش‌فرض داشته باشد"
+            )
+        ddl = f"ALTER TABLE {table.name} ADD COLUMN {col.name} {col.type.compile(dialect=conn.dialect)}"
+        if col.server_default is not None:
+            ddl += f" DEFAULT '{col.server_default.arg}'"
+        await conn.execute(text(ddl))
+
+
 async def init_db() -> None:
-    """ساخت همه جدول‌ها (ابدأ کردن دیتابیس)."""
+    """ساخت جدول‌ها و افزودن ستون‌های جدید به جدول‌های قدیمی."""
+    import payments.models  # noqa: F401  (ثبت جدول‌های پرداخت)
+
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await _add_missing_columns(conn)
 
 
 @asynccontextmanager
