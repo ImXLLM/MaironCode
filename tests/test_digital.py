@@ -785,3 +785,16 @@ def test_buy_keyboard_has_callback_for_product():
     btn = buy_keyboard(7).inline_keyboard[0][0]
     assert btn.callback_data == "buy:7"
     assert "خرید" in btn.text
+
+
+async def test_buy_button_creates_invoice(db, tmp_path, monkeypatch):
+    """دکمه‌ی «🛒 خرید با USDT» (callback buy:<id>) باید صورتحساب بفرستد."""
+    p = await add_digital_product("دکمه", "5", _zip(tmp_path), storage_dir=str(tmp_path / "s"))
+    monkeypatch.setattr(buy_mod, "load_networks", lambda: {"bsc": BSC})
+    cb = MagicMock()
+    cb.data = f"buy:{p.id}"
+    cb.from_user.id = 42
+    cb.answer = AsyncMock()
+    cb.message.answer = AsyncMock()
+    await buy_mod.on_buy_button(cb)
+    assert "صورتحساب" in cb.message.answer.await_args.args[0]
