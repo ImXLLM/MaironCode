@@ -219,7 +219,7 @@ async def test_buy_creates_invoice_with_exact_amount(db, tmp_path, monkeypatch):
     async with db() as s:
         inv = (await s.execute(select(Invoice))).scalars().one()
         assert inv.product_id == p.id and inv.status == "PENDING"
-        assert inv.expected_micro >= 25_000_000 + 10_000
+        assert 25_000_000 - 10_000 <= inv.expected_micro < 25_000_000   # کمی کمتر از قیمت
     assert f"{inv.expected_micro / 1_000_000:.6f}" in text
 
 
@@ -237,10 +237,10 @@ async def test_buy_unknown_product_or_network(db, tmp_path, monkeypatch):
 # ---------- سناریوی کامل: خرید → پرداخت → تأیید → تحویل ----------
 
 class ChainRpc:
-    """RPC جعلی با chainId درست و لاگ‌های قابل تنظیم."""
+    """RPC جعلی: رسید تراکنش، زمان بلاک، و tip قابل تنظیم."""
 
     tip = 100
-    logs: list = []
+    receipts: dict = {}
 
     def __init__(self, url, client=None):
         pass
@@ -251,15 +251,21 @@ class ChainRpc:
     async def block_number(self):
         return ChainRpc.tip
 
-    async def get_transfer_logs(self, lo, hi, token, to_address):
-        return [l for l in ChainRpc.logs if lo <= int(l["blockNumber"], 16) <= hi]
+    async def get_receipt(self, tx):
+        return ChainRpc.receipts.get(tx)
+
+    async def get_block_timestamp(self, number):
+        import time as _t
+        return int(_t.time())          # بلاک همین الان ساخته شده (داخل مهلت صورتحساب)
 
     async def aclose(self):
         pass
 
 
 async def test_end_to_end_purchase_to_delivery(db, tmp_path, monkeypatch):
+    """خرید → صورتحساب → ارسال هش → تأیید تعداد بلاک → تحویل فایل (یک بار)."""
     from payments.usdt import TRANSFER_TOPIC0
+    from payments import service as pay_service
     monkeypatch.setattr(worker, "RpcClient", ChainRpc)
     p = await add_digital_product("قالب کامل", "25", _zip(tmp_path), version="2.0",
                                   storage_dir=str(tmp_path / "s"))
@@ -274,18 +280,26 @@ async def test_end_to_end_purchase_to_delivery(db, tmp_path, monkeypatch):
         inv = (await s.execute(select(Invoice))).scalars().one()
     amount_raw = inv.expected_micro * 10**12
 
-    # ۲) کاربر دقیقاً همان مبلغ را روی BSC می‌فرستد (در بلاک ۹۹)
+    # ۲) کاربر پرداخت می‌کند و هش تراکنش را می‌فرستد (تراکنش در بلاک ۹۹، موفق)
+    tx = "0x" + "ee" * 32
     ChainRpc.tip = 100
-    ChainRpc.logs = [{
-        "transactionHash": "0x" + "ee" * 32, "logIndex": "0x0", "blockNumber": hex(99),
-        "topics": [TRANSFER_TOPIC0, "0x" + "0" * 24 + "11" * 20, "0x" + "0" * 24 + DEPOSIT[2:]],
-        "data": "0x" + format(amount_raw, "064x"),
-    }]
+    ChainRpc.receipts = {tx: {
+        "status": "0x1", "blockNumber": hex(99),
+        "logs": [{
+            "address": "0x55d398326f99059fF775485246999027B3197955",
+            "logIndex": "0x0",
+            "topics": [TRANSFER_TOPIC0, "0x" + "0" * 24 + "11" * 20, "0x" + "0" * 24 + DEPOSIT[2:]],
+            "data": "0x" + format(amount_raw, "064x"),
+        }],
+    }}
+    out = await pay_service.verify_tx_hash(42, inv.id, tx, {"bsc": BSC}, rpc_factory=lambda u: ChainRpc(u))
+    assert out.state == "detected"
+
     bot = MagicMock()
     bot.send_document = AsyncMock()
     bot.send_message = AsyncMock()
 
-    # ۳) تیک اول: تراکنش دیده می‌شود ولی هنوز تأیید کافی نیست → چیزی ارسال نمی‌شود
+    # ۳) تیک اول: تأیید کافی نیست → چیزی ارسال نمی‌شود
     report = await worker.payment_tick(bot, {"bsc": BSC})
     assert report["delivered"] == 0
     bot.send_document.assert_not_awaited()
@@ -838,3 +852,18 @@ async def test_large_telegram_id_creates_invoice(db, tmp_path, monkeypatch):
     cb.message.answer = AsyncMock()
     await buy_mod.on_buy_button(cb)
     assert "صورتحساب" in cb.message.answer.await_args.args[0]
+
+
+async def test_bot_rejects_malformed_hash_and_keeps_waiting(db, monkeypatch):
+    """هش نامعتبر در بات: پیام خطا، و کاربر همچنان منتظر هش درست است."""
+    monkeypatch.setattr(buy_mod, "load_networks", lambda: {"bsc": BSC})
+    st = _state()
+    await st.set_state(buy_mod.PayHash.waiting)
+    await st.update_data(invoice_id=1)
+    m = MagicMock()
+    m.from_user.id = 42
+    m.text = "0x123"
+    m.answer = AsyncMock()
+    await buy_mod.on_tx_hash(m, st)
+    assert "هش نامعتبر" in m.answer.await_args.args[0]
+    assert await st.get_state() == buy_mod.PayHash.waiting.state

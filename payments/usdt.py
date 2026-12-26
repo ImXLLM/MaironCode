@@ -2,8 +2,8 @@
 
 پورت‌شده از ImXLLM/0x (store_money + قوانین worker) با همان ایده‌ها:
 - مبلغ‌ها به‌صورت عدد صحیح میکرو-USDT (۱۰⁻⁶) نگه داشته می‌شوند؛ هیچ float وجود ندارد.
-- هر سفارش یک جیتر (۰٫۰۱ تا ۰٫۲۵ دلار) می‌گیرد تا مبلغ روی بلاکچین یکتا شود
-  و پرداخت دقیقاً به سفارش خودش وصل شود.
+- هر صورتحساب مبلغی کمی کمتر از قیمت می‌گیرد (جیتر کمتر از ۰٫۰۱ دلار) تا مبلغ‌ها یکتا بمانند.
+  تأیید پرداخت با هش تراکنش انجام می‌شود، نه با حدس زدن از روی مبلغ.
 - لاگ Transfer با topic0 استاندارد ERC-20 دیکد می‌شود.
 """
 from __future__ import annotations
@@ -12,8 +12,8 @@ import re
 from decimal import Decimal, InvalidOperation
 
 MICRO = 1_000_000                 # 1 USDT = 10^6 میکرو
-JITTER_MIN = 10_000               # 0.01 USDT
-JITTER_MAX = 250_000              # 0.25 USDT
+JITTER_MIN = 1                    # 0.000001 USDT (کم‌ترین کسری)
+JITTER_MAX = 9_999                # 0.009999 USDT (کمتر از یک سنت)
 TRANSFER_TOPIC0 = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 
 _ADDR_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
@@ -44,7 +44,10 @@ def format_micro(micro: int) -> str:
 
 
 def jitter_from_random(r: int) -> int:
-    """یک عدد تصادفی ۳۲ بیتی را به جیتر در بازه‌ی [JITTER_MIN, JITTER_MAX] تبدیل می‌کند."""
+    """یک عدد تصادفی ۳۲ بیتی را به جیتر در بازه‌ی [JITTER_MIN, JITTER_MAX] تبدیل می‌کند.
+
+    جیتر از قیمت کم می‌شود (صورتحساب = قیمت − جیتر).
+    """
     span = JITTER_MAX - JITTER_MIN + 1
     return JITTER_MIN + (r % span)
 

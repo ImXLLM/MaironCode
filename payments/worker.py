@@ -14,7 +14,7 @@ from payments import storage
 from payments.models import Invoice
 from payments.networks import Network, load_networks
 from payments.rpc import RpcClient
-from payments.service import scan_once
+from payments.service import settle_tick
 from payments.usdt import format_micro
 
 log = logging.getLogger("payments")
@@ -80,7 +80,7 @@ async def payment_tick(bot: Bot, nets: dict[str, Network]) -> dict:
     for key, net in nets.items():
         rpc = RpcClient(net.rpc_url)
         try:
-            report[key] = await scan_once(net, rpc)
+            report[key] = await settle_tick(net, rpc)
         except Exception as exc:
             log.error("scan failed on %s: %s", key, exc)
             report[key] = {"error": str(exc)}

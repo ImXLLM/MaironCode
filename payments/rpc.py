@@ -5,7 +5,6 @@ from typing import Any, Optional
 
 import httpx
 
-from payments.usdt import TRANSFER_TOPIC0
 
 
 class RpcClient:
@@ -30,20 +29,13 @@ class RpcClient:
     async def block_number(self) -> int:
         return int(await self._call("eth_blockNumber", []), 16)
 
-    async def get_transfer_logs(
-        self, from_block: int, to_block: int, token: str, to_address: str
-    ) -> list[dict[str, Any]]:
-        """لاگ‌های Transfer توکن به یک آدرس مقصد در بازه‌ی بلاکی."""
-        padded_to = "0x" + "0" * 24 + to_address.lower()[2:]
-        return await self._call(
-            "eth_getLogs",
-            [{
-                "fromBlock": hex(from_block),
-                "toBlock": hex(to_block),
-                "address": token,
-                "topics": [TRANSFER_TOPIC0, None, padded_to],
-            }],
-        )
+    async def get_receipt(self, tx_hash: str) -> Optional[dict[str, Any]]:
+        """رسید تراکنش؛ اگر هنوز در بلاک نیست یا وجود ندارد، None."""
+        return await self._call("eth_getTransactionReceipt", [tx_hash])
+
+    async def get_block_timestamp(self, number: int) -> int:
+        block = await self._call("eth_getBlockByNumber", [hex(number), False])
+        return int(block["timestamp"], 16)
 
     async def aclose(self) -> None:
         await self._client.aclose()

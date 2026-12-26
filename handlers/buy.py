@@ -5,6 +5,8 @@ from pathlib import Path
 from aiogram import Router
 from aiogram.filters import Command, CommandObject
 from aiogram import F
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Message
 from sqlalchemy import or_, select
 from sqlalchemy.orm import selectinload
@@ -13,11 +15,16 @@ from database import Product, ProductImage, get_session
 from handlers.card import format_card, product_fields
 from payments.networks import load_networks
 from payments.catalog import effective_price_micro
-from payments.service import INVOICE_TTL_SECS, create_invoice
+from payments.service import INVOICE_TTL_SECS, create_invoice, verify_tx_hash
 from payments.usdt import PaymentError, format_micro
 
 router = Router()
 log = logging.getLogger("buy")
+
+
+class PayHash(StatesGroup):
+    """خریدار هش تراکنش را برای صورتحساب مشخصی می‌فرستد."""
+    waiting = State()
 
 NETWORK_TITLES = {"bsc": "BSC (BNB Smart Chain)"}
 
@@ -198,8 +205,53 @@ async def start_purchase(answer, user_id: int, product_id: int, net_key: str | N
         f"💰 مبلغ دقیق: {format_micro(inv.expected_micro)} {token.symbol}\n"
         f"🔗 شبکه: {NETWORK_TITLES.get(net.key, net.key)}\n"
         f"📥 آدرس: {net.deposit_address}\n\n"
-        f"⚠️ دقیقاً همین مبلغ را (با همین اعشار) و فقط روی شبکه‌ی {net.key.upper()} و توکن {token.symbol} بفرستید.\n"
-        f"مبلغ‌های دیگر یا شبکه‌ی دیگر پذیرفته نمی‌شوند.\n\n"
-        f"⏳ مهلت پرداخت: {minutes} دقیقه\n"
-        "پس از تأیید شبکه، فایل به‌صورت خودکار برایتان ارسال می‌شود."
+        f"⚠️ دقیقاً همین مبلغ (با همین اعشار) را فقط روی شبکه‌ی {net.key.upper()} و توکن {token.symbol} بفرستید.\n"
+        "مبلغ‌های دیگر یا شبکه‌ی دیگر پذیرفته نمی‌شوند.\n\n"
+        f"⏳ مهلت پرداخت: {minutes} دقیقه\n\n"
+        "بعد از پرداخت، دکمه‌ی «📤 ارسال هش تراکنش» را بزنید و هش (TxHash) را بفرستید.\n"
+        "فایل بعد از تأیید شبکه برایتان ارسال می‌شود.",
+        reply_markup=pay_keyboard(inv.id),
     )
+
+
+def pay_keyboard(invoice_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="📤 ارسال هش تراکنش", callback_data=f"pay:{invoice_id}")
+    ]])
+
+
+@router.callback_query(F.data.startswith("pay:"))
+async def on_pay_button(cb: CallbackQuery, state: FSMContext) -> None:
+    await cb.answer()
+    try:
+        invoice_id = int(cb.data.split(":", 1)[1])
+    except ValueError:
+        return
+    await state.set_state(PayHash.waiting)
+    await state.update_data(invoice_id=invoice_id)
+    await cb.message.answer(
+        "هش تراکنش (TxHash) را بفرستید؛ یک رشته‌ی ۶۶ کاراکتری که با 0x شروع می‌شود.\n"
+        "برای لغو: /cancel"
+    )
+
+
+@router.message(PayHash.waiting, F.text)
+async def on_tx_hash(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    try:
+        outcome = await verify_tx_hash(
+            user_id=message.from_user.id,
+            invoice_id=data["invoice_id"],
+            tx_hash=message.text,
+            nets=load_networks(),
+        )
+    except PaymentError as exc:
+        await message.answer(f"⚠️ {exc}\nهش درست را دوباره بفرستید، یا /cancel.")
+        return
+    except Exception:  # noqa: BLE001
+        log.exception("verify_tx_hash failed for invoice %s", data.get("invoice_id"))
+        await message.answer("⚠️ بررسی تراکنش انجام نشد. دوباره تلاش کنید یا به مالک خبر دهید.")
+        return
+    if outcome.state == "detected":
+        await state.clear()
+    await message.answer(outcome.message)
