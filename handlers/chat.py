@@ -4,14 +4,18 @@
 تاریخچه‌ی هر کاربر به MAX_HISTORY پیام محدود است تا حافظه و هزینه کنترل شود.
 """
 
+import logging
+import os
 import re
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 from openai import AsyncOpenAI
-from sqlalchemy import select
+from sqlalchemy import and_, func, select, update
+from sqlalchemy.dialects import postgresql, sqlite as sqlite_dialect
 
 from config import OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_MODEL, SHOP_NAME
 from handlers.keyboards import AiChat, ai_keyboard, main_menu_keyboard
@@ -24,14 +28,20 @@ try:
 except Exception:  # noqa: BLE001 - بدون کلید یا تنظیم بد، بات بالا بماند و AI غیرفعال شود
     client = None
 
+log = logging.getLogger("chat")
+
 MAX_HISTORY = 20  # تعداد پیام‌های کاربر و دستیار که نگه داشته می‌شوند (به‌علاوه‌ی پرامپت سیستمی)
 MIN_SECONDS_BETWEEN = 5  # حداقل فاصله‌ی بین دو پیام AI برای یک کاربر
 MAX_CALLS_PER_DAY = 100  # سقف پیام AI روزانه برای یک کاربر (هزینه‌ی مدل روی کلید مالک است)
 
-MAX_TRACKED_USERS = 5000  # سقف تعداد کاربرانی که حافظه‌ی گفتگو و سهمیه در حافظه نگه داشته می‌شود
+# سقف هزینه روزانه روی کلید مالک (دلار). پیش‌فرض محافظ؛ با AI_BUDGET_USD_PER_DAY تغییر می‌کند (0 = بدون سقف).
+AI_BUDGET_DEFAULT_USD = Decimal("10")
 
-_last_call: dict[int, float] = {}
-_day_calls: dict[int, tuple[int, int]] = {}  # user_id -> (روز، تعداد)
+MAX_TRACKED_USERS = 5000  # سقف کاربرانِ نگه‌داشته‌شده در حافظه‌ی گفتگو (سهمیه در دیتابیس است، نه حافظه)
+
+_MSG_TOO_FAST = "⏳ لطفاً چند ثانیه صبر کنید و دوباره بپرسید."
+_MSG_DAILY_CAP = "امروز به سقف پرسش‌های هوش مصنوعی رسیده‌اید. فردا دوباره امتحان کنید."
+_MSG_BUDGET = "امروز سقف بودجه پرسش‌های هوش مصنوعی پر شده است. فردا دوباره تلاش کنید."
 
 
 def _bound(store: dict) -> None:
@@ -40,22 +50,105 @@ def _bound(store: dict) -> None:
         store.pop(next(iter(store)))
 
 
-def _allow_call(user_id: int, now: float | None = None) -> str | None:
-    """اگر مجاز است None، وگرنه متن دلیل رد را برمی‌گرداند. قبل از هر فراخوانی مدل بررسی می‌شود."""
-    now = float(now_ts()) if now is None else now
-    if now - _last_call.get(user_id, 0.0) < MIN_SECONDS_BETWEEN:
-        return "⏳ لطفاً چند ثانیه صبر کنید و دوباره بپرسید."
-    day = to_local(int(now)).toordinal()  # سقف روزانه با نیمه‌شب محلی فروشگاه ریست می‌شود
-    day_seen, count = _day_calls.get(user_id, (day, 0))
-    if day_seen != day:
-        count = 0
-    if count >= MAX_CALLS_PER_DAY:
-        return "امروز به سقف پرسش‌های هوش مصنوعی رسیده‌اید. فردا دوباره امتحان کنید."
-    _last_call[user_id] = now
-    _day_calls[user_id] = (day, count + 1)
-    _bound(_last_call)
-    _bound(_day_calls)
+def _env_decimal(name: str, default: Decimal) -> Decimal:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return Decimal(raw)
+    except InvalidOperation:
+        log.warning("env %s نامعتبر است (%r)؛ پیش‌فرض اعمال شد", name, raw)
+        return default
+
+
+def _budget_micro() -> int:
+    """سقف بودجه روزانه به میکرو-دلار؛ 0 یعنی بدون سقف."""
+    usd = _env_decimal("AI_BUDGET_USD_PER_DAY", AI_BUDGET_DEFAULT_USD)
+    return int(usd * 1_000_000) if usd > 0 else 0
+
+
+def _estimate_cost_micro(prompt_tokens: int, completion_tokens: int) -> int:
+    """هزینه تخمینی به میکرو-دلار. قیمت‌ها USD به ازای هر ۱M توکن‌اند (پیش‌فرض مدل mini)."""
+    cost = (Decimal(prompt_tokens) * _env_decimal("AI_PRICE_IN_PER_MTOK", Decimal("0.15"))
+            + Decimal(completion_tokens) * _env_decimal("AI_PRICE_OUT_PER_MTOK", Decimal("0.60")))
+    return int(cost.to_integral_value(rounding=ROUND_HALF_UP))
+
+
+async def _reserve_call(user_id: int, now: float | None = None) -> str | None:
+    """رزرو اتمیک یک فراخوانی AI در دیتابیس (ماندگار، بین ری‌استارت‌ها هم برقرار).
+
+    اگر مجاز است None و سهمیه همان لحظه کم شده؛ وگرنه متن دلیل رد.
+    ترتیب چک: فاصله‌ی ۵ ثانیه (روی آخرین فراخوانی کاربر، حتی بین نیمه‌شب‌ها
+    مثل قبل) ← سقف روزانه‌ی کاربر (ریست با نیمه‌شب محلی) ← سقف بودجه روزانه.
+    """
+    from database import AiUsage, get_session
+
+    now_i = int(float(now_ts()) if now is None else float(now))
+    day = to_local(now_i).toordinal()
+    async with get_session() as s:
+        last_any = (await s.execute(
+            select(AiUsage.last_call_at).where(AiUsage.user_id == user_id)
+            .order_by(AiUsage.day.desc()).limit(1))).scalar_one_or_none()
+        if last_any is not None and now_i - int(last_any) < MIN_SECONDS_BETWEEN:
+            return _MSG_TOO_FAST
+        row = (await s.execute(
+            select(AiUsage).where(AiUsage.user_id == user_id, AiUsage.day == day))).scalar_one_or_none()
+        if row is not None and row.calls >= MAX_CALLS_PER_DAY:
+            return _MSG_DAILY_CAP
+        budget = _budget_micro()
+        if budget:
+            spent = (await s.execute(
+                select(func.coalesce(func.sum(AiUsage.cost_micro), 0))
+                .where(AiUsage.day == day))).scalar_one()
+            if int(spent) >= budget:
+                return _MSG_BUDGET
+
+        dialect_name = s.bind.dialect.name if s.bind is not None else "sqlite"
+        ins = (postgresql.insert if dialect_name == "postgresql" else sqlite_dialect.insert)(AiUsage)
+        stmt = (
+            ins.values(user_id=user_id, day=day, calls=1, last_call_at=now_i, updated_at=now_i)
+            .on_conflict_do_update(
+                index_elements=["user_id", "day"],
+                set_={"calls": AiUsage.calls + 1, "last_call_at": now_i, "updated_at": now_i},
+                where=and_(AiUsage.calls < MAX_CALLS_PER_DAY,
+                           AiUsage.last_call_at <= now_i - MIN_SECONDS_BETWEEN),
+            )
+            .returning(AiUsage.calls)
+        )
+        got = (await s.execute(stmt)).first()
+        if got is None:
+            # مسابقه‌ی همزمان: وضعیت بین خواندن و upsert عوض شده؛ دلیل را تازه تعیین کن.
+            row = (await s.execute(
+                select(AiUsage).where(AiUsage.user_id == user_id, AiUsage.day == day))).scalar_one_or_none()
+            if row is not None and row.calls >= MAX_CALLS_PER_DAY:
+                return _MSG_DAILY_CAP
+            if budget and row is not None:
+                spent = (await s.execute(
+                    select(func.coalesce(func.sum(AiUsage.cost_micro), 0))
+                    .where(AiUsage.day == day))).scalar_one()
+                if int(spent) >= budget:
+                    return _MSG_BUDGET
+            return _MSG_TOO_FAST
     return None
+
+
+async def _record_usage(user_id: int, day: int, prompt_tokens: int, completion_tokens: int) -> None:
+    """ثبت توکن و هزینه‌ی این فراخوانی روی ردیف سهمیه همان روز (برای سقف بودجه)."""
+    if prompt_tokens <= 0 and completion_tokens <= 0:
+        return
+    from database import AiUsage, get_session
+
+    cost = _estimate_cost_micro(prompt_tokens, completion_tokens)
+    async with get_session() as s:
+        await s.execute(
+            update(AiUsage)
+            .where(AiUsage.user_id == user_id, AiUsage.day == day)
+            .values(
+                prompt_tokens=AiUsage.prompt_tokens + prompt_tokens,
+                completion_tokens=AiUsage.completion_tokens + completion_tokens,
+                cost_micro=AiUsage.cost_micro + cost,
+                updated_at=now_ts(),
+            ))
 
 _history: dict[int, list[dict[str, str]]] = {}
 
@@ -184,10 +277,12 @@ async def chat_handler(message: Message, state: FSMContext) -> None:
         await message.answer("⚠️ سرویس هوش مصنوعی فعال نیست.")
         return
 
-    reason = _allow_call(message.from_user.id)
+    now_i = now_ts()
+    reason = await _reserve_call(message.from_user.id, now_i)
     if reason:
         await message.answer(reason)
         return
+    day = to_local(now_i).toordinal()
 
     history = _get_history(message.from_user.id)
     history[0] = {"role": "system", "content": await build_system_prompt()}  # همیشه فهرست تازه
@@ -202,6 +297,18 @@ async def chat_handler(message: Message, state: FSMContext) -> None:
         history.pop()
         await message.answer("⚠️ پاسخ از هوش مصنوعی گرفته نشد. دوباره تلاش کنید.")
         return
+
+    usage = getattr(resp, "usage", None)
+    prompt_tokens = getattr(usage, "prompt_tokens", None)
+    completion_tokens = getattr(usage, "completion_tokens", None)
+    if prompt_tokens is None or completion_tokens is None:
+        # پروایدر usage برنگرداند: تخمین محافظه‌کارانه از روی طول متن (کاراکتر/۴)
+        prompt_tokens = sum(len(m.get("content", "")) for m in history) // 4
+        completion_tokens = len(answer) // 4
+    try:
+        await _record_usage(message.from_user.id, day, int(prompt_tokens), int(completion_tokens))
+    except Exception:  # noqa: BLE001 - ثبت مصرف نباید پاسخ آماده را از کاربر بگیرد
+        log.exception("could not record AI usage for user %s", message.from_user.id)
 
     history.append({"role": "assistant", "content": answer})
     _trim(history)

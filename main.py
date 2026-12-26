@@ -8,13 +8,17 @@ import logging
 import os
 
 from aiogram import Bot, Dispatcher
-from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault
+from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault, ErrorEvent
 
 from backup import run_backup_loop
 from config import BOT_TOKEN
 from database import init_db
+from fsm_storage import DatabaseStorage
 from handlers import buy, chat, issues, menu, owner, panel, purchases, sales, support
+from monitoring import run_monitor_loop
 from payments.worker import run_payment_loop
+from retention import run_retention_loop
+from ratelimit import throttle_middleware_from_env
 
 # لاگ‌گیری برای مشاهده بهتر رویدادها (مفید در اجرای واقعی و دیباگ)
 logging.basicConfig(
@@ -24,7 +28,38 @@ logging.basicConfig(
 
 
 # ساخت Dispatcher در سطح ماژول (برای تست‌پذیری و استفاده مجدد)
-dp = Dispatcher()
+# FSM ماندگار روی دیتابیس (فاز ۶): ری‌استارت بات مکالمه‌ها را پاک نمی‌کند.
+dp = Dispatcher(storage=DatabaseStorage())
+
+# تراتل خروجی/ورودی تلگرام؛ پیش‌فرض خاموش و با env روشن می‌شود (ratelimit.py).
+dp.update.outer_middleware(throttle_middleware_from_env())
+
+
+async def _global_error_handler(event: ErrorEvent) -> bool:
+    """خطای یک هندلر نباید کل بات را بخواباند؛ لاگ ساخت‌یافته + پیام مودبانه به کاربر."""
+    update = event.update
+    inner = getattr(update, "event", update)
+    user = getattr(inner, "from_user", None)
+    chat_obj = getattr(inner, "chat", None) or getattr(getattr(inner, "message", None), "chat", None)
+    exc = event.exception
+    logging.getLogger("bot.errors").error(
+        "unhandled error update_id=%s user_id=%s chat_id=%s",
+        getattr(update, "update_id", None),
+        getattr(user, "id", None),
+        getattr(chat_obj, "id", None),
+        exc_info=(type(exc), exc, exc.__traceback__) if exc is not None else None,
+    )
+    try:
+        if getattr(update, "message", None) is not None:
+            await update.message.answer("⚠️ خطایی رخ داد. لطفاً دوباره تلاش کنید.")
+        elif getattr(update, "callback_query", None) is not None:
+            await update.callback_query.answer("⚠️ خطایی رخ داد. دوباره تلاش کنید.", show_alert=True)
+    except Exception:  # noqa: BLE001 - اعلان خطا نباید خودش هندلر خطا را بکشد
+        pass
+    return True
+
+
+dp.errors.register(_global_error_handler)
 
 # ترتیب مهم است: منو اول (دکمه‌ها همیشه کار می‌کنند)، بعد مالک و خرید، و گفتگوی AI و
 # پاسخ راهنما آخر (هر متنی که جای دیگری گرفته نشد).
@@ -52,6 +87,7 @@ OWNER_COMMANDS = BUYER_COMMANDS + [
     BotCommand(command="panel", description="پنل مدیریت"),
     BotCommand(command="reply", description="جواب به پشتیبانی"),
     BotCommand(command="backup", description="بک‌آپ الان"),
+    BotCommand(command="status", description="وضعیت فروشگاه"),
     BotCommand(command="cancel", description="لغو فرم جاری"),
 ]
 
@@ -80,12 +116,16 @@ async def main() -> None:
     await setup_commands(bot, owner_id)
     payment_task = asyncio.create_task(run_payment_loop(bot))
     backup_task = asyncio.create_task(run_backup_loop(bot, owner_id))
+    monitor_task = asyncio.create_task(run_monitor_loop(bot, owner_id))
+    retention_task = asyncio.create_task(run_retention_loop())
     print("✅ Bot started. Press Ctrl+C to stop.")
     try:
         await dp.start_polling(bot)
     finally:
         payment_task.cancel()
         backup_task.cancel()
+        monitor_task.cancel()
+        retention_task.cancel()
 
 
 if __name__ == "__main__":

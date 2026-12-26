@@ -58,7 +58,11 @@ def load_networks() -> dict[str, Network]:
             key="bsc",
             chain_id=56,
             rpc_url=os.getenv("BSC_RPC_URL", "https://bsc-rpc.publicnode.com"),
-            rpc_fallbacks=_fallbacks(os.getenv("BSC_RPC_FALLBACK_URLS", "https://bsc-dataseed.bnbchain.org")),
+            # پیش‌فرض‌ها با پروب زنده تأیید شده‌اند (chainId/block/receipt/block-ts/eth_call)؛
+            # دو تای اول eth_getLogs هم دارند، dataseed برای logs محدود است (کد فعلی logs نمی‌خواهد).
+            rpc_fallbacks=_fallbacks(os.getenv(
+                "BSC_RPC_FALLBACK_URLS",
+                "https://1rpc.io/bnb,https://rpc-bsc.48.club,https://bsc-dataseed.bnbchain.org")),
             deposit_address=bsc_deposit,
             confirmations=int(os.getenv("BSC_CONFIRMATIONS", "15")),
             tokens=(BSC_USDT,),

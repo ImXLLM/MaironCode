@@ -35,11 +35,11 @@ def classify(row: WorkerHeartbeat | None, now: int) -> str:
     return "OK"
 
 
-async def record_beat(now: int, error: str | None = None) -> None:
+async def record_beat(now: int, error: str | None = None, name: str = NAME) -> None:
     async with get_session() as s:
-        row = await s.get(WorkerHeartbeat, NAME)
+        row = await s.get(WorkerHeartbeat, name)
         if row is None:
-            row = WorkerHeartbeat(name=NAME, last_beat=now)
+            row = WorkerHeartbeat(name=name, last_beat=now)
             s.add(row)
         row.last_beat = now
         if error is None:
@@ -49,9 +49,9 @@ async def record_beat(now: int, error: str | None = None) -> None:
             row.last_error = error[:ERROR_MAX]
 
 
-async def read_status(now: int) -> HealthStatus:
+async def read_status(now: int, name: str = NAME) -> HealthStatus:
     async with get_session() as s:
-        row = await s.get(WorkerHeartbeat, NAME)
+        row = await s.get(WorkerHeartbeat, name)
     return HealthStatus(
         state=classify(row, now),
         last_beat=row.last_beat if row else None,

@@ -140,9 +140,22 @@ async def _startup() -> None:
     await init_db()
 
 
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def assert_bind_allowed(transport: str, host: str) -> None:
+    """MCP احراز هویت ندارد؛ روی شبکه‌ی باز فقط با بایند لوکال (یا stdio) مجاز است (فاز ۹)."""
+    if transport in ("streamable-http", "http") and host not in LOOPBACK_HOSTS:
+        raise SystemExit(
+            f"MCP با transport={transport} روی {host} ممنوع است: این سرور احراز هویت ندارد. "
+            "فقط لوکال اجرا شود (MCP_HOST=127.0.0.1) یا با stdio."
+        )
+
+
 def main() -> None:
     asyncio.run(_startup())
     transport = os.getenv("MCP_TRANSPORT", "stdio")
+    assert_bind_allowed(transport, os.getenv("MCP_HOST", "127.0.0.1"))
     if transport == "stdio":
         mcp.run(transport="stdio")
     elif transport in ("streamable-http", "http"):

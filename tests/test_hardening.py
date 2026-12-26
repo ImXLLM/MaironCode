@@ -37,15 +37,11 @@ async def test_delivery_short_text_is_untouched(monkeypatch):
 
 
 def test_chat_state_is_bounded(monkeypatch):
+    # از فاز ۵ سهمیه در دیتابیس است؛ در حافظه فقط تاریخچه گفتگو می‌ماند و آن هم باید کران‌دار باشد.
     monkeypatch.setattr(chat_mod, "MAX_TRACKED_USERS", 3)
-    chat_mod._last_call.clear()
-    chat_mod._day_calls.clear()
     chat_mod._history.clear()
     for uid in range(10):
-        chat_mod._allow_call(uid, now=1_000_000.0 + uid * 10)
         chat_mod._get_history(uid)
-    assert len(chat_mod._last_call) <= 3
-    assert len(chat_mod._day_calls) <= 3
     assert len(chat_mod._history) <= 3
     assert 9 in chat_mod._history  # جدیدترین‌ها نگه داشته می‌شوند
 

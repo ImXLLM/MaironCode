@@ -26,12 +26,16 @@ from handlers.keyboards import (
     main_menu_keyboard,
     panel_keyboard,
 )
+from backup import DB_HEARTBEAT, FULL_HEARTBEAT
 from handlers.owner import is_owner
+from monitoring import fmt_age
 from payments.health import read_status
 from payments.models import Invoice
 from payments.networks import load_networks
+from payments.rpc import METRICS
 from payments.treasury import read_balances
 from payments.usdt import format_micro
+from payments.worker import MAX_DELIVERY_ATTEMPTS
 from timeutil import fmt_local, now_ts
 
 router = Router()
@@ -181,4 +185,60 @@ async def show_health(message: Message, state: FSMContext) -> None:
         lines.append(f"آخرین خطا: {st.last_error}")
     if st.state == "STALE":
         lines.append("ربات پرداخت احتمالاً خاموش یا گیر کرده است. Railway را بررسی کنید.")
+    await message.answer("\n".join(lines), reply_markup=panel_keyboard())
+
+
+@router.message(Command("status"))
+async def cmd_status(message: Message, state: FSMContext) -> None:
+    """وضعیت یک‌نگاهه برای مالک: worker پرداخت، بک‌آپ‌ها، فاکتورهای گیرکرده، خزانه، RPC امروز."""
+    await state.clear()
+    if not is_owner(message.from_user.id):
+        await message.answer(DENIED, reply_markup=main_menu_keyboard(message.from_user.id))
+        return
+    now = now_ts()
+    lines = ["📊 وضعیت فروشگاه"]
+
+    pay = await read_status(now)
+    if pay.last_beat:
+        beat_txt = f"{fmt_local(pay.last_beat, with_zone=True)} ({fmt_age(now - pay.last_beat)} پیش)"
+    else:
+        beat_txt = "هنوز ثبت نشده"
+    lines.append(f"💳 پرداخت: {HEALTH_ICON[pay.state]} {pay.state} — آخرین ضربان: {beat_txt}")
+    if pay.last_error:
+        lines.append(f"   آخرین خطای پرداخت: {pay.last_error}")
+
+    for label, beat_name in (("بک‌آپ دیتابیس", DB_HEARTBEAT), ("بک‌آپ کامل", FULL_HEARTBEAT)):
+        bst = await read_status(now, name=beat_name)
+        if bst.last_ok:
+            lines.append(f"💾 {label}: آخرین موفق {fmt_local(bst.last_ok, with_zone=True)} "
+                         f"({fmt_age(now - bst.last_ok)} پیش)")
+        else:
+            lines.append(f"💾 {label}: هنوز بک‌آپ موفق ثبت نشده")
+        if bst.last_error:
+            lines.append(f"   آخرین خطا: {bst.last_error}")
+
+    async with get_session() as s:
+        stuck = (await s.execute(
+            select(func.count(Invoice.id)).where(
+                Invoice.status == "PAID",
+                Invoice.delivered_at.is_(None),
+                Invoice.delivery_attempts >= MAX_DELIVERY_ATTEMPTS))).scalar_one()
+    lines.append(f"📦 فاکتور پرداخت‌شده‌ی تحویل‌نشده‌ی گیرکرده: {stuck}")
+
+    nets = load_networks()
+    if nets:
+        lines.append("🏦 خزانه:")
+        for b in await read_balances(nets):
+            if b.micro is None:
+                lines.append(f"• {b.network} {b.token}: ⚠️ {b.error}")
+            else:
+                lines.append(f"• {b.network} {b.token}: {format_micro(b.micro)} USDT")
+
+    snap = METRICS.snapshot()
+    if snap:
+        lines.append("📡 RPC امروز (موفق/ناموفق/محدودیت‌نرخ):")
+        for url in sorted(snap):
+            c = snap[url]
+            lines.append(f"• {url}: {c['ok']}/{c['fail']}/{c['rl']}")
+
     await message.answer("\n".join(lines), reply_markup=panel_keyboard())

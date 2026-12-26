@@ -9,7 +9,10 @@ from __future__ import annotations
 import os
 import re
 
-MAX_TELEGRAM_UPLOAD = 50 * 1024 * 1024   # محدودیت آپلود فایل توسط Bot API
+# ۵۰٬۰۰۰٬۰۰۰ بایت (۵۰MB ده‌دهیِ مستندات تلگرام). سقف عمداً محافظه‌کارانه است:
+# فایل مرزی (۵۰٫۰ تا ۵۲٫۴MB) به‌جای ردشدن در تلگرام هنگام تحویل، از مسیر R2 می‌رود
+# و نبود R2 هنگام ثبت محصول همان‌جا با خطای روشن اعلام می‌شود.
+MAX_TELEGRAM_UPLOAD = 50_000_000
 PRESIGN_MAX_SECS = 300
 
 _KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-/]{0,254}$")

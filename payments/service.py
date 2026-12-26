@@ -85,9 +85,12 @@ async def create_invoice(
             )
         )).scalars().all())
 
-        for _ in range(50):
+        for attempt in range(50):
             expected = base_micro - jitter_from_random(rand())   # کمی کمتر از قیمت
             if expected > 0 and expected not in taken:
+                if attempt >= 20:   # فضای مبلغ یکتا دارد پر می‌شود (ظرفیت: payments/usdt.py)
+                    log.warning("invoice amount collisions: %d before a free amount (base_micro=%s)",
+                                attempt, base_micro)
                 break
         else:
             raise PaymentError("جای خالی برای مبلغ پیدا نشد، دوباره تلاش کنید")

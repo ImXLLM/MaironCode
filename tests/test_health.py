@@ -57,7 +57,7 @@ async def test_status_goes_stale_without_beats(db):
 async def test_payment_tick_records_beat_and_network_errors(db, monkeypatch):
     monkeypatch.setattr(worker, "deliver_paid", AsyncMock(return_value=0))
     monkeypatch.setattr(worker, "settle_tick", AsyncMock(side_effect=RuntimeError("chain down")))
-    monkeypatch.setattr(worker, "RpcClient", lambda urls: MagicMock(aclose=AsyncMock()))
+    monkeypatch.setattr(worker, "RpcClient", lambda urls, **_kw: MagicMock(aclose=AsyncMock()))
     nets = {"bsc": MagicMock(rpc_urls=("https://x",))}
     await worker.payment_tick(MagicMock(), nets)
     st = await health.read_status(int(__import__("time").time()))

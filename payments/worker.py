@@ -4,17 +4,24 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from pathlib import Path
 
 from aiogram import Bot
 from aiogram.types import FSInputFile
-from sqlalchemy import select
+from sqlalchemy import func, or_, select, text
 
+import database
 from database import Product, get_session
-from payments import storage
+from payments import catalog, storage
 from payments.health import record_beat
 from payments.models import Invoice
 from payments.networks import Network, load_networks
-from payments.rpc import RpcClient
+from payments.rpc import RpcCircuitBreaker, RpcClient
+
+try:
+    import fcntl
+except ImportError:  # ویندوز در توسعه لوکال؛ قفل فایلی فقط روی POSIX معنا دارد
+    fcntl = None  # type: ignore[assignment]
 from payments.service import settle_tick
 from payments.timeline import record_event
 from timeutil import now_ts
@@ -31,6 +38,63 @@ class DeliveryError(RuntimeError):
     pass
 
 
+_INSTANCE_LOCK_KEY = 72_727_272  # کلید advisory lock قفل تک‌اینستنس در PostgreSQL
+
+
+class _InstanceLock:
+    """قفل تک‌اینستنس پروسه‌ی پرداخت.
+
+    روی PostgreSQL با pg_try_advisory_lock (بین هاست‌ها هم کار می‌کند و با مرگ
+    اتصال خودبه‌خود آزاد می‌شود)؛ روی SQLite با flock روی فایل کنار دیتابیس.
+    اگر گرفته نشود، حلقه تیک نمی‌زند تا دو نمونه همزمان تسویه/تحویل نکنند.
+    """
+
+    def __init__(self) -> None:
+        self._conn = None
+        self._fd: int | None = None
+
+    async def acquire(self) -> bool:
+        dialect = database.engine.dialect.name
+        if dialect == "postgresql":
+            conn = await database.engine.connect()
+            got = (await conn.execute(
+                text("SELECT pg_try_advisory_lock(:k)"), {"k": _INSTANCE_LOCK_KEY})).scalar_one()
+            if got:
+                self._conn = conn
+                return True
+            await conn.close()
+            return False
+        if dialect == "sqlite" and fcntl is not None:
+            db_file = database.engine.url.database
+            if not db_file or db_file == ":memory:":
+                return True
+            fd = os.open(f"{db_file}.lock", os.O_CREAT | os.O_RDWR, 0o644)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                os.close(fd)
+                return False
+            self._fd = fd
+            return True
+        return True
+
+    async def release(self) -> None:
+        if self._conn is not None:
+            try:
+                await self._conn.execute(
+                    text("SELECT pg_advisory_unlock(:k)"), {"k": _INSTANCE_LOCK_KEY})
+            finally:
+                await self._conn.close()
+                self._conn = None
+        if self._fd is not None:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(self._fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self._fd)
+                self._fd = None
+
+
 async def _send_product(bot: Bot, user_id: int, product: Product) -> None:
     caption = f"✅ پرداخت شما تأیید شد.\n📦 {product.name}"
     if product.version:
@@ -38,17 +102,33 @@ async def _send_product(bot: Bot, user_id: int, product: Product) -> None:
     if product.license_text:
         caption += f"\n\nلایسنس:\n{product.license_text}"
 
-    size = product.file_size or 0
-    if size <= storage.MAX_TELEGRAM_UPLOAD and product.file_path:
-        await bot.send_document(chat_id=user_id, document=FSInputFile(product.file_path), caption=caption[:1024])
+    # اندازه واقعی فایل روی دیسک ملاک است، نه file_size ثبت‌شده (ممکن است کهنه/اشتباه باشد).
+    local_path = Path(product.file_path) if product.file_path else None
+    local_size: int | None = None
+    if local_path is not None:
+        try:
+            local_size = local_path.stat().st_size
+        except OSError:
+            local_size = None
+    effective_size = local_size if local_size is not None else (product.file_size or 0)
+
+    if local_size is not None and effective_size <= storage.MAX_TELEGRAM_UPLOAD:
+        await bot.send_document(chat_id=user_id, document=FSInputFile(str(local_path)), caption=caption[:1024])
         return
     if product.r2_key:
-        url = storage.presign_get(product.r2_key)
+        try:
+            url = storage.presign_get(product.r2_key)
+        except Exception as exc:  # تنظیم نبودن R2 یا خطای boto3: خطای تحویل خوانا برای مالک/خریدار
+            raise DeliveryError(f"ساخت لینک دانلود R2 ناموفق بود: {exc}") from exc
         tail = f"\n\n⬇️ لینک دانلود (فقط ۵ دقیقه معتبر است، در صورت انقضا دوباره اطلاع دهید):\n{url}"
         room = TELEGRAM_TEXT_LIMIT - len(tail)
         head = caption if len(caption) <= room else caption[: max(0, room - 1)] + "…"  # حد ۴۰۹۶ تلگرام
         await bot.send_message(chat_id=user_id, text=head + tail)
         return
+    if local_path is not None and local_size is None:
+        raise DeliveryError(f"فایل محصول روی دیسک پیدا نشد: {local_path}")
+    if effective_size > storage.MAX_TELEGRAM_UPLOAD:
+        raise DeliveryError("فایل محصول بزرگ‌تر از سقف تلگرام است و لینک R2 ندارد (R2 پیکربندی یا ثبت نشده)")
     raise DeliveryError("فایل محصول برای تحویل در دسترس نیست")
 
 
@@ -135,7 +215,8 @@ async def deliver_paid(bot: Bot, now: int | None = None) -> int:
             except Exception as exc:  # noqa: BLE001 - خطا ثبت می‌شود و در تیک بعدی دوباره تلاش می‌شود
                 inv.delivery_claimed_at = None
                 inv.delivery_error = str(exc)[:500]
-                log.warning("delivery failed for invoice %s: %s", inv.id, exc)
+                log.warning("delivery failed invoice_id=%s user_id=%s attempts=%s error=%s",
+                            inv.id, inv.user_id, inv.delivery_attempts, exc)
                 record_event(s, inv.id, "DELIVERY_FAILED", str(exc)[:150], now)
                 if inv.delivery_attempts == MAX_DELIVERY_ATTEMPTS:
                     # آخرین تلاش شکست خورد: خریدار پول داده و فایل نگرفته. مالک باید خبردار شود.
@@ -213,10 +294,11 @@ def owner_id() -> int | None:
     return int(raw) if raw.isdigit() else None
 
 
-async def payment_tick(bot: Bot, nets: dict[str, Network]) -> dict:
+async def payment_tick(bot: Bot, nets: dict[str, Network],
+                       breaker: RpcCircuitBreaker | None = None) -> dict:
     report: dict = {}
     for key, net in nets.items():
-        rpc = RpcClient(net.rpc_urls)
+        rpc = RpcClient(net.rpc_urls, breaker=breaker)
         try:
             report[key] = await settle_tick(net, rpc)
             if report[key].get("reverted"):
@@ -239,18 +321,83 @@ async def _safe_beat(error: str) -> None:
         log.exception("could not record heartbeat")
 
 
+async def _startup_storage_check(bot: Bot) -> None:
+    """یک‌بار بعد از گرفتن قفل تک‌اینستنس: پوشه فایل‌ها سر جایش هست؟ محصول R2-دار بدون R2 نداریم؟
+
+    خطای پیکربندی باید هنگام استارتاپ معلوم شود، نه وسط تحویل اولین مشتری.
+    این تابع هیچ‌وقت حلقه را نمی‌خواباند (best-effort).
+    """
+    try:
+        problems: list[str] = []
+        product_dir = Path(catalog.DEFAULT_STORAGE_DIR)
+        if not product_dir.exists():
+            problems.append(
+                f"پوشه فایل‌های محصول پیدا نیست: {product_dir} "
+                "(Volume روی /data وصل است؟ DIGITAL_STORAGE_DIR درست است؟)")
+        if not storage.r2_configured():
+            async with get_session() as s:
+                big = (await s.execute(select(func.count(Product.id)).where(or_(
+                    Product.file_size > storage.MAX_TELEGRAM_UPLOAD,
+                    Product.r2_key.is_not(None))))).scalar_one()
+            if big:
+                problems.append(
+                    f"{big} محصول بزرگ/R2-دار در دیتابیس هست ولی R2 پیکربندی نشده؛ تحویل آن‌ها ناموفق می‌ماند.")
+        if not problems:
+            log.info("storage check OK (dir=%s, r2=%s)", product_dir, storage.r2_configured())
+            return
+        text = "⚠️ بررسی استارتاپ ذخیره‌سازی:\n" + "\n".join(f"• {p}" for p in problems)
+        log.error(text)
+        oid = owner_id()
+        if oid:
+            try:
+                await bot.send_message(oid, text)
+            except Exception:
+                log.exception("could not notify owner about storage problems")
+    except Exception:
+        log.exception("startup storage check failed")
+
+
 async def run_payment_loop(bot: Bot, interval: int = 15) -> None:
     nets = load_networks()
     if not nets:
         log.info("هیچ شبکه‌ی پرداختی تنظیم نشده؛ حلقه‌ی پرداخت اجرا نمی‌شود")
         return
     log.info("حلقه‌ی پرداخت برای شبکه‌ها: %s", ", ".join(nets))
-    while True:
-        try:
-            await payment_tick(bot, nets)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            log.exception("payment tick crashed")
-            await _safe_beat(str(exc))
-        await asyncio.sleep(interval)
+    lock = _InstanceLock()
+    breaker = RpcCircuitBreaker()   # مشترک بین همه تیک‌ها: آدرس مرده دوباره تایم‌اوت کامل نمی‌سوخت
+    held = False
+    notified = False
+    storage_checked = False
+    try:
+        while True:
+            if not held:
+                held = await lock.acquire()
+                if not held:
+                    if not notified:
+                        notified = True
+                        log.error("instance lock is held by another process; payment loop idle")
+                        oid = owner_id()
+                        if oid:
+                            try:
+                                await bot.send_message(
+                                    oid,
+                                    "⛔ نمونه‌ی دیگری از بات با همین دیتابیس در حال اجراست؛ "
+                                    "این نمونه برای جلوگیری از تسویه/تحویل دوبل متوقف ماند. "
+                                    "روی Railway فقط یک replica از worker نگه دار.")
+                            except Exception:
+                                log.exception("could not notify owner about instance lock")
+                    await asyncio.sleep(interval)
+                    continue
+            if not storage_checked:
+                storage_checked = True
+                await _startup_storage_check(bot)
+            try:
+                await payment_tick(bot, nets, breaker=breaker)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.exception("payment tick crashed")
+                await _safe_beat(str(exc))
+            await asyncio.sleep(interval)
+    finally:
+        await lock.release()

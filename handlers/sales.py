@@ -42,43 +42,54 @@ def _paid_time(inv) -> int:
     return inv.paid_at or inv.created_at
 
 
-def _window_totals(paid_rows, since: int | None) -> tuple[int, int]:
-    count = total = 0
-    for inv in paid_rows:
-        if since is None or _paid_time(inv) >= since:
-            count += 1
-            total += inv.expected_micro
-    return count, total
+def _effective_paid_at():
+    """زمان مؤثر فروش در SQL؛ برای فاکتورهای قدیمی بدون paid_at، زمان ساخت (همان _paid_time)."""
+    return func.coalesce(Invoice.paid_at, Invoice.created_at)
+
+
+async def _window_totals(s, since: int | None) -> tuple[int, int]:
+    """جمع فروش در بازه با aggregation سمت دیتابیس — کل جدول PAID لود نمی‌شود."""
+    stmt = (select(func.count(Invoice.id), func.coalesce(func.sum(Invoice.expected_micro), 0))
+            .where(Invoice.status == "PAID"))
+    if since is not None:
+        stmt = stmt.where(_effective_paid_at() >= since)
+    count, total = (await s.execute(stmt)).one()
+    return int(count), int(total)
 
 
 async def build_sales_report(now: int | None = None) -> str:
     now = now_ts() if now is None else now
     async with get_session() as s:
-        paid_rows = (await s.execute(select(Invoice).where(Invoice.status == "PAID"))).scalars().all()
+        all_count, all_total = await _window_totals(s, None)
+        today_count, today_total = await _window_totals(s, local_midnight_ts(now))
+        day_count, day_total = await _window_totals(s, now - DAY)
+        week_count, week_total = await _window_totals(s, now - 7 * DAY)
         pending = (await s.execute(select(func.count(Invoice.id))
                                    .where(Invoice.status.in_(["PENDING", "DETECTED"])))).scalar_one()
         expired = (await s.execute(select(func.count(Invoice.id))
                                    .where(Invoice.status == "EXPIRED"))).scalar_one()
-        undelivered_ids = (await s.execute(
+        undelivered_count = (await s.execute(
+            select(func.count(Invoice.id))
+            .where(Invoice.status == "PAID", Invoice.delivered_at.is_(None))
+        )).scalar_one()
+        undelivered_shown = list((await s.execute(
             select(Invoice.id).where(Invoice.status == "PAID", Invoice.delivered_at.is_(None))
-            .order_by(Invoice.id)
-        )).scalars().all()
+            .order_by(Invoice.id).limit(UNDELIVERED_SHOWN)
+        )).scalars().all())
+        by_product_rows = (await s.execute(
+            select(Invoice.product_id, func.count(Invoice.id),
+                   func.coalesce(func.sum(Invoice.expected_micro), 0))
+            .where(Invoice.status == "PAID").group_by(Invoice.product_id)
+        )).all()
         recent = (await s.execute(
             select(Invoice, Product).outerjoin(Product, Product.id == Invoice.product_id)
             .where(Invoice.status == "PAID").order_by(Invoice.id.desc()).limit(RECENT_LIMIT)
         )).all()
 
-    all_count, all_total = _window_totals(paid_rows, None)
-    today_count, today_total = _window_totals(paid_rows, local_midnight_ts(now))
-    day_count, day_total = _window_totals(paid_rows, now - DAY)
-    week_count, week_total = _window_totals(paid_rows, now - 7 * DAY)
-
     by_product: dict[str, list[int]] = {}
-    for inv in paid_rows:
-        key = str(inv.product_id) if inv.product_id is not None else "deleted"
-        bucket = by_product.setdefault(key, [0, 0])
-        bucket[0] += 1
-        bucket[1] += inv.expected_micro
+    for product_id, cnt, total in by_product_rows:
+        key = str(product_id) if product_id is not None else "deleted"
+        by_product[key] = [int(cnt), int(total)]
     names = {}
     if by_product:
         async with get_session() as s:
@@ -101,11 +112,11 @@ async def build_sales_report(now: int | None = None) -> str:
         "",
         f"در انتظار پرداخت: {pending}",
         f"منقضی‌شده (پرداخت نشده): {expired}",
-        f"پرداخت‌شده ولی تحویل‌نشده: {len(undelivered_ids)}" + ("  ⚠️" if undelivered_ids else ""),
+        f"پرداخت‌شده ولی تحویل‌نشده: {undelivered_count}" + ("  ⚠️" if undelivered_count else ""),
     ]
-    if undelivered_ids:
-        shown = ", ".join(f"#{i}" for i in undelivered_ids[:UNDELIVERED_SHOWN])
-        more = f" و {len(undelivered_ids) - UNDELIVERED_SHOWN} مورد دیگر" if len(undelivered_ids) > UNDELIVERED_SHOWN else ""
+    if undelivered_count:
+        shown = ", ".join(f"#{i}" for i in undelivered_shown)
+        more = f" و {undelivered_count - UNDELIVERED_SHOWN} مورد دیگر" if undelivered_count > UNDELIVERED_SHOWN else ""
         lines.append(f"  شماره فاکتور: {shown}{more}")
 
     if top:

@@ -1,5 +1,5 @@
 """جدول‌های پرداخت USDT. همان Base دیتابیس فروشگاه را استفاده می‌کنند."""
-from sqlalchemy import BigInteger, Column, Integer, PrimaryKeyConstraint, String, Text
+from sqlalchemy import BigInteger, Column, Index, Integer, PrimaryKeyConstraint, String, Text, text
 
 from database import Base
 
@@ -31,6 +31,24 @@ class Invoice(Base):
     delivery_claimed_at = Column(BigInteger, nullable=True)  # صف تحویل: قبل از ارسال ثبت می‌شود
     delivery_attempts = Column(Integer, nullable=False, default=0, server_default="0")
     delivery_error = Column(Text, nullable=True)
+
+    # ایندکس‌های جزئی برای مسیرهای داغ حلقه پرداخت (هر ۱۵ ثانیه):
+    # فقط زیرمجموعه‌های کوچک و گذرا ایندکس می‌شوند، نه کل جدول.
+    # - pending_expiry: service._expire (PENDING هایی که مهلتشان گذشته)
+    # - undelivered: صف تحویل worker و قرنطینه (PAID هایی که delivered_at ندارند)؛
+    #   بدون این ایندکس، _due_ids هر تیک روی همه ردیف‌های PAID اسکن می‌کرد.
+    __table_args__ = (
+        Index(
+            "ix_invoices_pending_expiry", "expires_at",
+            postgresql_where=text("status = 'PENDING'"),
+            sqlite_where=text("status = 'PENDING'"),
+        ),
+        Index(
+            "ix_invoices_undelivered", "status", "id",
+            postgresql_where=text("status = 'PAID' AND delivered_at IS NULL"),
+            sqlite_where=text("status = 'PAID' AND delivered_at IS NULL"),
+        ),
+    )
 
 
 class PaymentIssue(Base):

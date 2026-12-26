@@ -67,19 +67,27 @@ def test_fmt_remaining(seconds, expected):
     assert timeutil.fmt_remaining(seconds) == expected
 
 
-def test_ai_daily_quota_resets_at_local_midnight_not_utc(monkeypatch):
-    """Cairo است UTC+2: ساعت ۰۰:۳۰ محلی هنوز همان روز UTC است؛ سقف نباید با نیمه‌شب UTC ریست شود."""
+async def test_ai_daily_quota_resets_at_local_midnight_not_utc(tmp_path, monkeypatch):
+    """Cairo است UTC+2: ساعت ۰۰:۳۰ محلی هنوز همان روز UTC است؛ سقف نباید با نیمه‌شب UTC ریست شود.
+
+    از فاز ۵ سهمیه در دیتابیس است (دیگر _last_call/_day_calls در حافظه وجود ندارد)."""
     monkeypatch.setattr(timeutil, "SHOP_TZ", CAIRO)
     monkeypatch.setattr(chat, "MAX_CALLS_PER_DAY", 1)
     monkeypatch.setattr(chat, "MIN_SECONDS_BETWEEN", 1)
-    chat._last_call.clear()
-    chat._day_calls.clear()
-    user = 9001
-    before_midnight = _ts(2026, 12, 25, 23, 30)   # ۲۱:۳۰ UTC روز ۲۵
-    after_midnight = _ts(2026, 12, 26, 0, 30)     # ۲۲:۳۰ UTC همان روز UTC
-    assert chat._allow_call(user, before_midnight) is None
-    assert chat._allow_call(user, after_midnight) is None      # روز محلی جدید است
-    assert chat._allow_call(user, after_midnight + 10) is not None  # همان روز محلی: سقف خورده
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 't.db'}")
+    factory = async_sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(database, "async_session", factory)
+    try:
+        await database.init_db()
+        user = 9001
+        before_midnight = _ts(2026, 12, 25, 23, 30)   # ۲۱:۳۰ UTC روز ۲۵
+        after_midnight = _ts(2026, 12, 26, 0, 30)     # ۲۲:۳۰ UTC همان روز UTC
+        assert await chat._reserve_call(user, before_midnight) is None
+        assert await chat._reserve_call(user, after_midnight) is None          # روز محلی جدید است
+        assert await chat._reserve_call(user, after_midnight + 10) is not None  # همان روز محلی: سقف خورده
+    finally:
+        await engine.dispose()
 
 
 def test_ai_prompt_carries_current_time(monkeypatch):

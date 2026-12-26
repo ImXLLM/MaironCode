@@ -1,13 +1,16 @@
-# سقف نسخه‌ی major برای جلوگیری از تغییرات ناخواسته؛ Pillow و cryptography حداقل نسخه‌ی امن دارند.
-aiogram>=3.7.0,<4
-tzdata>=2024.1   # پایگاه منطقه‌های زمانی؛ روی ایمیج slim لازم است
-openai>=1.30.0,<3
-python-dotenv>=1.0.0,<2
-sqlalchemy[asyncio]>=2.0.30,<3
-aiosqlite>=0.20.0,<1
-asyncpg>=0.29.0,<1
-mcp>=1.2,<2
-httpx>=0.27.0,<1
-boto3>=1.34.0,<2
-Pillow>=10.3.0,<12   # CVE-2023-50447 (<10.2.0) و CVE-2024-28219 (<10.3.0) را شامل نمی‌شود
-cryptography>=42.0,<60   # رمزنگاری بک‌آپ (Fernet)
+# نسخه‌های دقیق تست‌شده (پین فاز ۹ — قبلاً major-pin). برای ارتقا:
+#   pip install -U <pkg> && python -m pytest -q && pip-audit
+# مبنا: Python 3.12 پروداکشن (Dockerfile) — برای همه‌ی بسته‌های باینری ویل cp312 بررسی شده است.
+aiogram==3.34.0
+tzdata==2026.6   # پایگاه منطقه‌های زمانی؛ روی ایمیج slim لازم است
+openai==2.54.0
+python-dotenv==1.2.5
+sqlalchemy[asyncio]==2.1.10
+alembic==1.20.1   # migration اسکیمای دیتابیس (پوشه‌ی alembic/)
+aiosqlite==0.22.1
+asyncpg==0.32.0
+mcp==1.30.0
+httpx==0.29.0
+boto3==1.45.8
+Pillow==13.0.0   # ≥12.1.1 برای CVEهای 2026؛ باقی‌مانده‌ی مستند: CVE-2026-137940 روی 13.0.0 فیکس بالادستی ندارد (pip-audit 2026-12-26)
+cryptography==51.0.1   # رمزنگاری بک‌آپ (Fernet)

@@ -18,7 +18,9 @@ import pytest
 from aiogram import Dispatcher
 from aiogram.test import BotTestEnvironment
 from aiogram.types import Chat, Message, Update, User
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+import database
 import handlers.chat as chat_mod
 import main  # همان dispatcher واقعی (main.dp)
 
@@ -74,14 +76,22 @@ def make_update(user_id: int, text: str, message_id: int) -> Update:
 
 
 @pytest.fixture
-def fake_client(monkeypatch):
+async def fake_client(tmp_path, monkeypatch):
+    # دیتابیس موقت ایزوله: سهمیه AI و کاتالوگ از فاز ۵ در DB هستند و نباید به shop.db محیط وابسته باشند.
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'step1.db'}")
+    factory = async_sessionmaker(bind=engine, expire_on_commit=False)
+    monkeypatch.setattr(database, "engine", engine)
+    monkeypatch.setattr(database, "async_session", factory)
+    await database.init_db()
     fc = FakeOpenAIClient()
     # جایگزینی کلاینت واقعی در ماژول handlers.chat
     monkeypatch.setattr(chat_mod, "client", fc)
     # مقدار جعلی برای رد شدن از چکِ «کلید تنظیم نشده»
     monkeypatch.setattr(chat_mod, "OPENAI_API_KEY", "test-key")
     chat_mod._history.clear()
-    return fc
+    chat_mod._catalog_cache.update(at=0.0, text="")
+    yield fc
+    await engine.dispose()
 
 
 @pytest.mark.asyncio

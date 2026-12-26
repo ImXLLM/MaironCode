@@ -1,1 +1,4 @@
-hypothesis>=6.100,<7
+# ابزار تست — نسخه‌های دقیق تست‌شده (فاز ۹). pytest-asyncio 1.x برای pytest 9 لازم است.
+hypothesis==6.179.0
+pytest==9.2.0
+pytest-asyncio==1.5.0   # برای asyncio_mode=auto در pytest.ini

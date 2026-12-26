@@ -94,6 +94,15 @@ def _is_owner(user_id: int | None) -> bool:
 is_owner = _is_owner  # نام عمومی برای کیبوردها و منو
 
 
+async def _deny_if_not_owner(message: Message) -> bool:
+    """گارد قدم‌های فرم مالک (دفاع در عمق، فاز ۹): ورودی‌ها هم گارد دارند، ولی
+    قدم‌های FSM نباید فقط به «غیرممکن‌بودن رسیدن» تکیه کنند. True یعنی رد شد."""
+    if not _is_owner(message.from_user.id if message.from_user else None):
+        await message.answer("این فرمان فقط برای مالک فروشگاه است.")
+        return True
+    return False
+
+
 
 
 async def _cleanup(state: FSMContext) -> None:
@@ -177,6 +186,8 @@ async def cmd_addproduct(message: Message, state: FSMContext) -> None:
 
 @router.message(Command("cancel"))
 async def cmd_cancel(message: Message, state: FSMContext) -> None:
+    if await _deny_if_not_owner(message):
+        return
     if await state.get_state() is None:
         return
     await _cleanup(state)
@@ -205,6 +216,8 @@ async def cmd_setimage(message: Message, command: CommandObject, state: FSMConte
 
 @router.message(SetImage.waiting, F.photo)
 async def on_setimage_photo(message: Message, state: FSMContext) -> None:
+    if await _deny_if_not_owner(message):
+        return
     data = await state.get_data()
     async with get_session() as s:
         product = await s.get(Product, data["setimage_product_id"])
@@ -231,6 +244,8 @@ async def on_setimage_photo(message: Message, state: FSMContext) -> None:
 
 @router.message(AddProduct.name, F.text)
 async def on_name(message: Message, state: FSMContext) -> None:
+    if await _deny_if_not_owner(message):
+        return
     name = message.text.strip()
     if not name or len(name) > 200:
         await message.answer("نام باید بین ۱ تا ۲۰۰ حرف باشد. دوباره بنویس:", reply_markup=_kb([[CANCEL]]))
@@ -241,6 +256,8 @@ async def on_name(message: Message, state: FSMContext) -> None:
 
 @router.message(AddProduct.price, F.text)
 async def on_price_text(message: Message, state: FSMContext) -> None:
+    if await _deny_if_not_owner(message):
+        return
     price = _parse_price(message.text)
     if price is None:
         await message.answer("قیمت معتبر نیست. یک عدد مثبت بنویس (مثلاً 12.5).", reply_markup=_prompt_price()[1])
@@ -250,21 +267,29 @@ async def on_price_text(message: Message, state: FSMContext) -> None:
 
 @router.message(AddProduct.version, F.text)
 async def on_version_text(message: Message, state: FSMContext) -> None:
+    if await _deny_if_not_owner(message):
+        return
     await _set_version(message, state, message.text.strip()[:50] or None)
 
 
 @router.message(AddProduct.description, F.text)
 async def on_description_text(message: Message, state: FSMContext) -> None:
+    if await _deny_if_not_owner(message):
+        return
     await _set_description(message, state, message.text.strip()[:MAX_DESCRIPTION])
 
 
 @router.message(AddProduct.license, F.text)
 async def on_license_text(message: Message, state: FSMContext) -> None:
+    if await _deny_if_not_owner(message):
+        return
     await _set_license(message, state, message.text.strip()[:500] or None)
 
 
 @router.message(AddProduct.image, F.photo)
 async def on_image(message: Message, state: FSMContext) -> None:
+    if await _deny_if_not_owner(message):
+        return
     data = await state.get_data()
     file_id = message.photo[-1].file_id
     # اول عکس را بررسی و استاندارد می‌کنیم؛ عکس نامناسب ذخیره نمی‌شود
@@ -294,11 +319,15 @@ async def on_image(message: Message, state: FSMContext) -> None:
 
 @router.message(AddProduct.image, F.text)
 async def on_image_text(message: Message, state: FSMContext) -> None:
+    if await _deny_if_not_owner(message):
+        return
     await message.answer("عکس بفرست، یا «✅ تمام» / «⏭ رد کردن» را بزن.", reply_markup=_prompt_image()[1])
 
 
 @router.message(AddProduct.tags, F.text)
 async def on_tags_text(message: Message, state: FSMContext) -> None:
+    if await _deny_if_not_owner(message):
+        return
     value = message.text.strip()
     tags = None if value in ("-", "") else value[:500]
     await state.update_data(tags=tags)
@@ -307,6 +336,8 @@ async def on_tags_text(message: Message, state: FSMContext) -> None:
 
 @router.message(AddProduct.new_category, F.text)
 async def on_new_category_text(message: Message, state: FSMContext) -> None:
+    if await _deny_if_not_owner(message):
+        return
     name = message.text.strip()[:100]
     if not name:
         await message.answer("نام دسته خالی است. دوباره بنویس:", reply_markup=_kb([[CANCEL]]))
@@ -327,6 +358,8 @@ async def on_new_category_text(message: Message, state: FSMContext) -> None:
 
 @router.message(AddProduct.file, F.document)
 async def on_file(message: Message, state: FSMContext) -> None:
+    if await _deny_if_not_owner(message):
+        return
     doc = message.document
     if doc.file_size and doc.file_size > MAX_FILE_BYTES:
         await message.answer("فایل بزرگ‌تر از ۲۰ مگابایت است. فایل کوچک‌تر بفرست.", reply_markup=_prompt_file()[1])
@@ -366,6 +399,8 @@ def _check_zip(path: Path) -> int:
 
 @router.message(AddProduct.file)
 async def on_file_wrong(message: Message, state: FSMContext) -> None:
+    if await _deny_if_not_owner(message):
+        return
     if message.document is None:
         await message.answer("فایل زیپ را بفرست، نه متن یا عکس.", reply_markup=_prompt_file()[1])
 
@@ -718,6 +753,8 @@ async def on_manage(cb: CallbackQuery, state: FSMContext) -> None:
 
 @router.message(EditValue.waiting, F.text)
 async def on_edit_text(message: Message, state: FSMContext) -> None:
+    if await _deny_if_not_owner(message):
+        return
     data = await state.get_data()
     field = data["edit_field"]
     value = message.text.strip()
@@ -756,6 +793,8 @@ async def on_edit_text(message: Message, state: FSMContext) -> None:
 
 @router.message(EditValue.waiting, F.photo)
 async def on_edit_photo(message: Message, state: FSMContext) -> None:
+    if await _deny_if_not_owner(message):
+        return
     data = await state.get_data()
     if data.get("edit_field") != "image":
         await message.answer("برای این فیلد متن بفرست، نه عکس.")

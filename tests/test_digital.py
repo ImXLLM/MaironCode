@@ -245,7 +245,7 @@ class ChainRpc:
     tip = 100
     receipts: ClassVar[dict] = {}
 
-    def __init__(self, url, client=None):
+    def __init__(self, url, client=None, **_kw):
         pass
 
     async def chain_id(self):

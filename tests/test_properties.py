@@ -178,31 +178,10 @@ def test_catalog_line_is_single_line_and_bounded(desc, name, price):
     assert len(text) <= len(name) + 200 + 200  # توضیحات کوتاه می‌شود
 
 
-@FAST
-@given(st.lists(st.integers(min_value=0, max_value=20000), min_size=1, max_size=200))
-def test_ai_daily_quota_is_never_exceeded(gaps):
-    from collections import Counter
-
-    from timeutil import SHOP_TZ
-
-    chat._last_call.clear()
-    chat._day_calls.clear()
-    original = chat.MAX_CALLS_PER_DAY
-    chat.MAX_CALLS_PER_DAY = 7
-    per_day: Counter = Counter()
-    now = 1_800_000_000
-    last_allowed = None
-    try:
-        for g in gaps:
-            now += g
-            if chat._allow_call(42, float(now)) is None:
-                per_day[datetime.fromtimestamp(now, tz=SHOP_TZ).date()] += 1
-                if last_allowed is not None:
-                    assert now - last_allowed >= chat.MIN_SECONDS_BETWEEN
-                last_allowed = now
-        assert all(v <= 7 for v in per_day.values())
-    finally:
-        chat.MAX_CALLS_PER_DAY = original
+# تست property سهمیه روزانه‌ی AI از فاز ۵ به تست یکپارچه روی دیتابیس واقعی منتقل شد:
+# tests/test_phase5_ai_quota.py::test_ai_quota_invariants_over_random_gaps
+# (سهمیه دیگر تابعی در حافظه نیست که با hypothesis صدها بار بی‌هزینه صدا شود؛
+# همان اینواریانت روی مسیر واقعی دیتابیس با دنباله‌های تصادفی بذر ثابت بررسی می‌شود.)
 
 
 @FAST

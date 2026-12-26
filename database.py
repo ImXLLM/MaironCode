@@ -19,6 +19,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -140,7 +141,29 @@ class OrderItem(Base):
 # موتور دیتابیس و session
 # ---------------------------------------------------------------------------
 
-engine = create_async_engine(DATABASE_URL, echo=False)
+def _env_int(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    return int(raw) if raw else default
+
+
+def _engine_kwargs(url: str) -> dict:
+    """تنظیمات pool فقط برای PostgreSQL؛ درایور aiosqlite این گزینه‌ها را نمی‌شناسد.
+
+    مقادیر پیش‌فرض برای یک پروسه بات روی Railway: حداکثر ۱۰ اتصال همزمان
+    (۵ ثابت + ۵ اضافه). pool_pre_ping جلوی اتصال‌های مرده بعد از ری‌استارت/قطع شبکه را می‌گیرد.
+    """
+    if not url.startswith("postgresql"):
+        return {}
+    return {
+        "pool_size": _env_int("DB_POOL_SIZE", 5),
+        "max_overflow": _env_int("DB_MAX_OVERFLOW", 5),
+        "pool_timeout": _env_int("DB_POOL_TIMEOUT", 30),
+        "pool_recycle": _env_int("DB_POOL_RECYCLE", 1800),
+        "pool_pre_ping": True,
+    }
+
+
+engine = create_async_engine(DATABASE_URL, echo=False, **_engine_kwargs(DATABASE_URL))
 
 async_session = async_sessionmaker(
     bind=engine,
@@ -215,6 +238,58 @@ class SupportMessage(Base):
     sender: str = Column(String(6), nullable=False)                 # buyer / owner
     text: str = Column(Text, nullable=False)
     created_at: int = Column(BigInteger, nullable=False)
+
+
+class AiUsage(Base):
+    """سهمیه و مصرف هوش مصنوعی هر کاربر در هر روز محلی فروشگاه (ماندگار؛ جایگزین حافظه).
+
+    day = to_local(ts).toordinal() (نیمه‌شب محلی فروشگاه، مثل قبل).
+    cost_micro = هزینه تخمینی مصرف به میکرو-دلار آمریکا (۱e-6 USD) از روی توکن‌های واقعی.
+    """
+    __tablename__ = "ai_usage"
+    __table_args__ = (
+        UniqueConstraint("user_id", "day", name="uq_ai_usage_user_day"),
+        Index("ix_ai_usage_day", "day"),   # جمع هزینه روزانه برای سقف بودجه
+    )
+
+    id: int = Column(Integer, primary_key=True, autoincrement=True)
+    user_id: int = Column(BigInteger, nullable=False)  # ایندکس مرکب یکتا (user_id, day) کافی است
+    day: int = Column(Integer, nullable=False)
+    calls: int = Column(Integer, nullable=False, default=0, server_default="0")
+    last_call_at: int = Column(BigInteger, nullable=False, default=0, server_default="0")
+    prompt_tokens: int = Column(BigInteger, nullable=False, default=0, server_default="0")
+    completion_tokens: int = Column(BigInteger, nullable=False, default=0, server_default="0")
+    cost_micro: int = Column(BigInteger, nullable=False, default=0, server_default="0")
+    updated_at: int = Column(BigInteger, nullable=False, default=0, server_default="0")
+
+
+class FsmState(Base):
+    """state و data مکالمه‌ی FSM برای هر (بات، چت، کاربر) — جایگزین MemoryStorage (فاز ۶).
+
+    کلید کامل StorageKey از aiogram را نگه می‌دارد؛ data به‌صورت JSON متنی ذخیره می‌شود
+    (همه‌ی هندلرها فقط مقادیر JSON-پذیر ذخیره می‌کنند). updated_at برای پاک‌سازی دوره‌ای
+    ردیف‌های کهنه در فاز نگهداری داده است.
+    """
+    __tablename__ = "fsm_states"
+    __table_args__ = (
+        UniqueConstraint(
+            "bot_id", "chat_id", "user_id", "thread_id", "business_connection_id", "destiny", "is_guest",
+            name="uq_fsm_states_key",
+        ),
+        Index("ix_fsm_states_updated_at", "updated_at"),
+    )
+
+    id: int = Column(Integer, primary_key=True, autoincrement=True)
+    bot_id: int = Column(BigInteger, nullable=False, default=0, server_default="0")
+    chat_id: int = Column(BigInteger, nullable=False, default=0, server_default="0")
+    user_id: int = Column(BigInteger, nullable=False, default=0, server_default="0")
+    thread_id: int = Column(BigInteger, nullable=False, default=0, server_default="0")
+    business_connection_id: str = Column(String(128), nullable=False, default="", server_default="")
+    destiny: str = Column(String(32), nullable=False, default="default", server_default="default")
+    is_guest: bool = Column(Boolean, nullable=False, default=False, server_default=text("false"))
+    state: str | None = Column(String(255), nullable=True)
+    data: str = Column(Text, nullable=False, default="{}", server_default="{}")
+    updated_at: int = Column(BigInteger, nullable=False, default=0, server_default="0")
 
 
 async def init_db() -> None:
