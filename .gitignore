@@ -1,0 +1,15 @@
+# محیط و کلیدها
+.env
+.venv/
+venv/
+
+# پایتون
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+
+# لاگ و سیستم
+*.log
+.DS_Store
