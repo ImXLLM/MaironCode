@@ -815,3 +815,26 @@ async def test_buy_button_failure_is_reported_not_silent(db, tmp_path, monkeypat
     cb.message.answer = AsyncMock()
     await buy_mod.on_buy_button(cb)
     assert "انجام نشد" in cb.message.answer.await_args.args[0]
+
+
+def test_telegram_id_columns_are_bigint():
+    """آیدی تلگرام از int32 بزرگ‌تر است؛ ستون‌هایش باید BIGINT باشند (در PostgreSQL خطا می‌داد)."""
+    import payments.models  # noqa: F401
+    from database import Base, TELEGRAM_ID_COLUMNS
+    from sqlalchemy import BigInteger
+    for table, column in TELEGRAM_ID_COLUMNS:
+        col = Base.metadata.tables[table].columns[column]
+        assert isinstance(col.type, BigInteger), f"{table}.{column} is {col.type}"
+
+
+async def test_large_telegram_id_creates_invoice(db, tmp_path, monkeypatch):
+    """کاربری با آیدی بزرگ (۸۱۹۸۵۹۸۶۳۵) باید صورتحساب بگیرد."""
+    p = await add_digital_product("بزرگ", "5", _zip(tmp_path), storage_dir=str(tmp_path / "s"))
+    monkeypatch.setattr(buy_mod, "load_networks", lambda: {"bsc": BSC})
+    cb = MagicMock()
+    cb.data = f"buy:{p.id}"
+    cb.from_user.id = 8198598635
+    cb.answer = AsyncMock()
+    cb.message.answer = AsyncMock()
+    await buy_mod.on_buy_button(cb)
+    assert "صورتحساب" in cb.message.answer.await_args.args[0]

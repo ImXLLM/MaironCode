@@ -111,7 +111,7 @@ class Order(Base):
     __tablename__ = "orders"
 
     id: int = Column(Integer, primary_key=True, autoincrement=True)
-    user_id: int = Column(Integer, index=True, nullable=False)  # Telegram user id
+    user_id: int = Column(BigInteger, index=True, nullable=False)  # Telegram user id (بزرگ‌تر از int32)
     status: str = Column(String(30), default="pending")  # pending/paid/shipped/delivered/cancelled
     total_price: float = Column(Float, nullable=False, default=0.0)
     shipping_address: Optional[str] = Column(Text, nullable=True)
@@ -176,6 +176,24 @@ async def _add_missing_columns(conn) -> None:
         await conn.execute(text(ddl))
 
 
+# ستون‌هایی که آیدی تلگرام می‌گیرند. آیدی‌ها از int32 بزرگ‌ترند، پس باید BIGINT باشند.
+TELEGRAM_ID_COLUMNS = (("orders", "user_id"), ("invoices", "user_id"))
+
+
+async def _widen_telegram_id_columns(conn) -> None:
+    """دیتابیس‌های قدیمی PostgreSQL ستون user_id را INTEGER دارند؛ آن را BIGINT می‌کند.
+
+    ALTER روی نوع یکسان بی‌خطر و تکرارپذیر است. SQLite محدودیت int32 ندارد.
+    """
+    if conn.dialect.name != "postgresql":
+        return
+    from sqlalchemy import inspect as sa_inspect
+    insp_tables = await conn.run_sync(lambda c: set(sa_inspect(c).get_table_names()))
+    for table, column in TELEGRAM_ID_COLUMNS:
+        if table in insp_tables:
+            await conn.execute(text(f"ALTER TABLE {table} ALTER COLUMN {column} TYPE BIGINT"))
+
+
 async def init_db() -> None:
     """ساخت جدول‌ها و افزودن ستون‌های جدید به جدول‌های قدیمی."""
     import payments.models  # noqa: F401  (ثبت جدول‌های پرداخت)
@@ -183,6 +201,7 @@ async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await _add_missing_columns(conn)
+        await _widen_telegram_id_columns(conn)
 
 
 @asynccontextmanager

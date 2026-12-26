@@ -10,7 +10,7 @@ class Invoice(Base):
     __tablename__ = "invoices"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    user_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(BigInteger, nullable=False, index=True)  # آیدی تلگرام؛ بزرگ‌تر از int32
     product_id = Column(Integer, nullable=True)
     network = Column(String(16), nullable=False, index=True)       # مثل "bsc"
     token = Column(String(16), nullable=False)                     # مثل "USDT"
