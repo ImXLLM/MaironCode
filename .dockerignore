@@ -1,0 +1,20 @@
+# فایل‌هایی که نباید در تصویر Docker کپی شوند
+.env
+.venv/
+venv/
+.git/
+.gitignore
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+*.db
+*.sqlite3
+*.log
+.DS_Store
+starter_pack/
+tests/
+README.md
+Dockerfile
+.dockerignore

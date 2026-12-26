@@ -3,18 +3,18 @@ from aiogram import Router
 from aiogram.filters import Command
 from aiogram.types import Message
 
+from handlers.shop import clear_cart, main_menu_keyboard
+
 router = Router()
 
 
 @router.message(Command("start"))
 async def cmd_start(message: Message) -> None:
+    clear_cart(message.from_user.id)
     await message.answer(
-        "سلام! من بات چت هوشمندم 🤖\n"
-        "هر چی دوست داری بپرس یا بنویس تا جواب بدم.\n\n"
-        "دستورات:\n"
-        "• /start - شروع و خوش‌آمدگویی\n"
-        "• /help  - راهنما\n"
-        "• /clear - پاک کردن تاریخچه مکالمه"
+        "👋 بات فروشگاه سلام می‌گوید.\n"
+        "برای خرید از دکمه‌های زیر استفاده کن:",
+        reply_markup=main_menu_keyboard(),
     )
 
 
@@ -22,7 +22,10 @@ async def cmd_start(message: Message) -> None:
 async def cmd_help(message: Message) -> None:
     await message.answer(
         "چطور کار می‌کنم:\n"
-        "• کافیه پیامت رو بفرستی تا با مدل هوش مصنوعی جواب بدم.\n"
-        "• منوی چت تاریخچه رو نگه می‌دارم تا مکالمه پیوسته باشه.\n"
-        "• با /clear می‌تونی حافظه مکالمه رو صفر کنی."
+        "• دکمه‌های منو را بزن تا محصول پیدا کنی، به سبد اضافه کنی و سفارش بدنی.\n"
+        "• 🔍جستجو: با متن محصول را پیدا کن\n"
+        "• 📋محصولات: لیست همه محصولات\n"
+        "• 🛒سبد خرید: ثبت سفارش\n"
+        "• 📦سفارشات من: وضعیت سفارش‌ها\n"
+        "• برای خرید، شناسه‌ی محصول را بنویس (مثلاً: 1)"
     )
