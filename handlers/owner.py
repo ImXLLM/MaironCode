@@ -25,7 +25,7 @@ from sqlalchemy.orm import selectinload
 from backup import run_backup_once
 from database import Category, OrderItem, Product, ProductImage, get_session
 from handlers.card import format_card, product_fields
-from payments.catalog import add_digital_product, store_image
+from payments.catalog import ImageError, add_digital_product, store_image
 from payments.models import Invoice
 from payments.usdt import PaymentError, usdt_to_micro
 
@@ -74,6 +74,9 @@ SKIP = ("⏭ رد کردن", "ap:skip")
 def _is_owner(user_id: int | None) -> bool:
     raw = os.getenv("OWNER_TELEGRAM_ID", "").strip()
     return user_id is not None and raw.isdigit() and int(raw) == user_id
+
+
+is_owner = _is_owner  # نام عمومی برای کیبوردها و منو
 
 
 def _parse_price(text: str) -> str | None:
@@ -143,7 +146,10 @@ def _prompt_license():
 
 def _prompt_image():
     return (
-        _step(6, "عکس(ها) را بفرست. عکس اول کاور است و این فیلد اجباری است. وقتی تمام شد ✅ تمام را بزن."),
+        _step(6, "عکس(ها) را بفرست. عکس اول کاور است و این فیلد اجباری است.\n"
+                 "📐 اندازه‌ی پیشنهادی: ۱۲۸۰×۷۲۰ پیکسل (نسبت ۱۶:۹، افقی).\n"
+                 "حداقل ضلع ۳۲۰ پیکسل و حداکثر ۱۰ مگابایت. بهتر است عکس را «فایل/Document» بفرستی تا تلگرام فشرده نکند.\n"
+                 "وقتی تمام شد ✅ تمام را بزن."),
         _kb([[("✅ تمام", "ap:imgdone")], [CANCEL]]),
     )
 
@@ -265,11 +271,17 @@ async def on_setimage_photo(message: Message, state: FSMContext) -> None:
         if product is None:
             await message.answer("محصول پیدا نشد.")
         else:
-            product.image_file_id = message.photo[-1].file_id
+            file_id = message.photo[-1].file_id
             try:
-                product.image_path = await store_image(message.bot, product.image_file_id)
-            except Exception:  # noqa: BLE001 - شناسه‌ی تلگرام کافی است؛ بک‌آپ بعداً دوباره تلاش می‌کند
+                product.image_path = await store_image(message.bot, file_id)
+            except ImageError as exc:
+                await message.answer(f"⚠️ این عکس قبول نشد: {exc}")
+                await state.clear()
+                return
+            except Exception:  # noqa: BLE001
                 log.exception("store_image failed for product %s", product.id)
+                product.image_path = None
+            product.image_file_id = file_id
             await s.commit()
             await message.answer(f"✅ عکس «{product.name}» ذخیره شد.")
     await state.clear()
@@ -315,16 +327,27 @@ async def on_license_text(message: Message, state: FSMContext) -> None:
 async def on_image(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
     file_id = message.photo[-1].file_id
+    # اول عکس را بررسی و استاندارد می‌کنیم؛ عکس نامناسب ذخیره نمی‌شود
+    try:
+        path = await store_image(message.bot, file_id)
+    except ImageError as exc:
+        await message.answer(f"⚠️ این عکس قبول نشد: {exc}\nعکس دیگری بفرست.", reply_markup=_prompt_image()[1])
+        return
+    except Exception:  # noqa: BLE001 - خطای شبکه: شناسه‌ی تلگرام ذخیره می‌شود، بک‌آپ بعداً دوباره دانلود می‌کند
+        log.exception("image download failed; keeping telegram file_id only")
+        path = None
+
     if data.get("editing"):  # جایگزینی کاور؛ گالری قبلی پاک می‌شود
-        await state.update_data(image_file_id=file_id, extra_file_ids=[])
+        await state.update_data(image_file_id=file_id, image_path=path, extra_file_ids=[], extra_paths=[])
         await _back_to_summary(message, state)
         return
     if not data.get("image_file_id"):
-        await state.update_data(image_file_id=file_id)
+        await state.update_data(image_file_id=file_id, image_path=path)
         message_text = "✅ کاور ذخیره شد. عکس‌های بیشتر را بفرست یا ✅ تمام را بزن."
     else:
         extras = (data.get("extra_file_ids") or []) + [file_id]
-        await state.update_data(extra_file_ids=extras)
+        extra_paths = (data.get("extra_paths") or []) + [path]
+        await state.update_data(extra_file_ids=extras, extra_paths=extra_paths)
         message_text = f"✅ عکس اضافه شد ({len(extras)} عکس گالری). بیشتر بفرست یا ✅ تمام را بزن."
     await message.answer(message_text, reply_markup=_prompt_image()[1])
 
@@ -586,12 +609,13 @@ async def _confirm(message: Message, state: FSMContext, active: bool) -> None:
         )
         return
     cover = data.get("image_file_id")
-    image_path = None
-    if cover:
+    image_path = data.get("image_path")
+    if cover and not image_path:  # برای مسیرهای قدیمی که عکس قبلاً ذخیره نشده
         try:
             image_path = await store_image(message.bot, cover)
         except Exception:  # noqa: BLE001
             log.exception("store_image failed during product creation")
+            image_path = None
     try:
         product = await add_digital_product(
             name=data["name"],
@@ -612,14 +636,11 @@ async def _confirm(message: Message, state: FSMContext, active: bool) -> None:
         return
 
     extras = data.get("extra_file_ids") or []
+    extra_paths = data.get("extra_paths") or []
     if extras:
         async with get_session() as s:
             for pos, file_id in enumerate(extras, start=1):
-                path = None
-                try:
-                    path = await store_image(message.bot, file_id)
-                except Exception:  # noqa: BLE001
-                    log.exception("gallery image download failed")
+                path = extra_paths[pos - 1] if pos - 1 < len(extra_paths) else None
                 s.add(ProductImage(product_id=product.id, image_file_id=file_id, image_path=path, position=pos))
             await s.commit()
 
@@ -785,11 +806,14 @@ async def on_edit_photo(message: Message, state: FSMContext) -> None:
         await message.answer("برای این فیلد متن بفرست، نه عکس.")
         return
     file_id = message.photo[-1].file_id
-    path = None
     try:
         path = await store_image(message.bot, file_id)
+    except ImageError as exc:
+        await message.answer(f"⚠️ این عکس قبول نشد: {exc}")
+        return
     except Exception:  # noqa: BLE001
         log.exception("store_image failed in /products")
+        path = None
     async with get_session() as s:
         product = await s.get(Product, data["edit_pid"])
         if product is None:

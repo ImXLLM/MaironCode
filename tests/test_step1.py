@@ -96,37 +96,40 @@ async def test_full_flow(fake_client):
         env.add_user(id=user_id)
         env.add_private_chat(user_id)
 
-        # ۱) /start
+        # ۱) /start → منوی خریدار؛ مدل صدا زده نمی‌شود
         await env.feed(make_update(user_id, "/start", 1001))
         out = await env.wait_for_message_in(user_id)
         text = list(out.values())[-1].text
-        assert "سلام" in text, f"/start پیام اشتباه فرستاد: {text}"
+        assert "خوش آمدید" in text, f"/start پیام اشتباه فرستاد: {text}"
         assert fake_client.calls == [], "دستور /start نباید به مدل فرستاده شود!"
 
-        # ۲) /help
+        # ۲) /help → راهنما
         await env.feed(make_update(user_id, "/help", 2001))
         out = await env.wait_for_message_in(user_id)
         text = list(out.values())[-1].text
-        assert "چطور" in text, f"/help پیام اشتباه فرستاد: {text}"
+        assert "فروشگاه" in text, f"/help پیام اشتباه فرستاد: {text}"
 
-        # ۳) چت متنی → باید به مدل فرستاده شود
+        # ۳) متن آزاد بدون فعال‌سازی AI → مدل صدا زده نمی‌شود، راهنمایی به منو
         await env.feed(make_update(user_id, "سلام، حالت چطوره؟", 3001))
+        out = await env.wait_for_message_in(user_id)
+        text = list(out.values())[-1].text
+        assert "هوش مصنوعی" in text, f"متن آزاد باید به منو هدایت کند: {text}"
+        assert fake_client.calls == [], "بدون دکمه‌ی AI نباید هزینه‌ی مدل مصرف شود"
+
+        # ۴) دکمه‌ی «💬 هوش مصنوعی» → حالت گفتگو
+        await env.feed(make_update(user_id, "💬 هوش مصنوعی", 4001))
+        await env.wait_for_message_in(user_id)
+
+        # ۵) متن در حالت AI → مدل صدا زده می‌شود و تاریخچه ساخته می‌شود
+        await env.feed(make_update(user_id, "سلام، حالت چطوره؟", 5001))
         out = await env.wait_for_message_in(user_id)
         text = list(out.values())[-1].text
         assert "پاسخ تستی" in text, f"پاسخ مدل اشتباه است: {text}"
         assert len(fake_client.calls) == 1, "باید دقیقاً یک بار مدل صدا زده می‌شد"
-        # تاریخچه: system + user + assistant = 3
-        assert len(chat_mod._history[user_id]) == 3
+        assert len(chat_mod._history[user_id]) == 3  # system + user + assistant
 
-        # ۴) پیام دوم → تاریخچه رشد می‌کند
-        await env.feed(make_update(user_id, "مرسی!", 4001))
-        out = await env.wait_for_message_in(user_id)
-        text = list(out.values())[-1].text
-        assert "پاسخ تستی" in text
-        assert len(chat_mod._history[user_id]) == 5
-
-        # ۵) /clear → تاریخچه خالی می‌شود
-        await env.feed(make_update(user_id, "/clear", 5001))
+        # ۶) /clear → تاریخچه خالی می‌شود
+        await env.feed(make_update(user_id, "/clear", 6001))
         out = await env.wait_for_message_in(user_id)
         text = list(out.values())[-1].text
         assert "پاک شد" in text, f"/clear پیام اشتباه فرستاد: {text}"

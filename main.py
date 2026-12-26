@@ -8,11 +8,12 @@ import logging
 import os
 
 from aiogram import Bot, Dispatcher
+from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault
 
 from config import BOT_TOKEN
 from database import init_db
 from backup import run_backup_loop
-from handlers import buy, chat, common, owner, shop
+from handlers import buy, chat, menu, owner
 from payments.worker import run_payment_loop
 
 # لاگ‌گیری برای مشاهده بهتر رویدادها (مفید در اجرای واقعی و دیباگ)
@@ -25,12 +26,32 @@ logging.basicConfig(
 # ساخت Dispatcher در سطح ماژول (برای تست‌پذیری و استفاده مجدد)
 dp = Dispatcher()
 
-# اتصال هندلرها (ترتیب مهم است: common (دستورات) و shop (فروشگاه) قبل از chat)
-dp.include_router(common.router)
+# ترتیب مهم است: منو اول (دکمه‌ها همیشه کار می‌کنند)، بعد مالک و خرید، و گفتگوی AI و
+# پاسخ راهنما آخر (هر متنی که جای دیگری گرفته نشد).
+dp.include_router(menu.router)
 dp.include_router(owner.router)
 dp.include_router(buy.router)
-dp.include_router(shop.router)
 dp.include_router(chat.router)
+
+BUYER_COMMANDS = [
+    BotCommand(command="start", description="شروع و منو"),
+    BotCommand(command="shop", description="فهرست محصولات"),
+    BotCommand(command="search", description="جستجوی محصول"),
+    BotCommand(command="help", description="راهنما"),
+]
+OWNER_COMMANDS = BUYER_COMMANDS + [
+    BotCommand(command="addproduct", description="افزودن محصول"),
+    BotCommand(command="products", description="مدیریت محصولات"),
+    BotCommand(command="backup", description="بک‌آپ الان"),
+    BotCommand(command="cancel", description="لغو فرم جاری"),
+]
+
+
+async def setup_commands(bot: Bot, owner_id: int | None) -> None:
+    """منوی دستورات: خریدار فقط دستورهای عمومی را می‌بیند؛ دستورهای مالک فقط در چت مالک."""
+    await bot.set_my_commands(BUYER_COMMANDS, scope=BotCommandScopeDefault())
+    if owner_id:
+        await bot.set_my_commands(OWNER_COMMANDS, scope=BotCommandScopeChat(chat_id=owner_id))
 
 
 async def main() -> None:
@@ -47,6 +68,7 @@ async def main() -> None:
     owner_raw = os.getenv("OWNER_TELEGRAM_ID", "").strip()
     owner_id = int(owner_raw) if owner_raw.isdigit() else None
 
+    await setup_commands(bot, owner_id)
     payment_task = asyncio.create_task(run_payment_loop(bot))
     backup_task = asyncio.create_task(run_backup_loop(bot, owner_id))
     print("✅ Bot started. Press Ctrl+C to stop.")

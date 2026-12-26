@@ -27,14 +27,70 @@ def image_dir() -> Path:
     return Path(DEFAULT_STORAGE_DIR).parent / "images"
 
 
+# ---------- عکس محصول: استاندارد نمایش در تلگرام ----------
+# تلگرام عکس‌های خیلی کشیده را برش می‌دهد و عکس‌های بزرگ را کند نمایش می‌دهد.
+# پس هر عکس قبل از ذخیره به یک فرم استاندارد تبدیل می‌شود:
+#   - JPEG، RGB، بدون اطلاعات چرخش EXIF
+#   - نسبت ابعاد بین ۱:۲ تا ۲:۱ (اگر خیلی کشیده بود، از وسط برش می‌خورد)
+#   - ضلع بلندتر حداکثر ۱۲۸۰ پیکسل
+#   - ضلع کوتاه‌تر حداقل ۳۲۰ پیکسل (کمتر از آن برای فروش مناسب نیست)
+#   - حجم خروجی معمولاً زیر ۵۰۰ کیلوبایت
+IMAGE_MIN_SIDE = 320
+IMAGE_MAX_SIDE = 1280
+IMAGE_MAX_ASPECT = 2.0
+IMAGE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024   # سقف دانلود عکس از تلگرام برای بات
+IMAGE_SIZE_HINT = "افقی ۱۶:۹ مثل ۱۲۸۰×۷۲۰ بهترین نمایش را دارد؛ حداقل ۳۲۰ پیکسل، حداکثر ۱۰ مگابایت."
+
+
+class ImageError(PaymentError):
+    """عکس برای فروش مناسب نیست (خیلی کوچک، خیلی بزرگ یا خراب)."""
+
+
+def normalize_image(src: Path, dest: Path) -> Path:
+    """عکس ورودی را به فرم استاندارد JPEG تبدیل می‌کند."""
+    from PIL import Image, ImageOps, UnidentifiedImageError
+
+    try:
+        with Image.open(src) as raw:
+            im = ImageOps.exif_transpose(raw).convert("RGB")
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ImageError("فایل عکس خراب است یا فرمت آن پشتیبانی نمی‌شود. عکس JPG یا PNG بفرستید.") from exc
+
+    w, h = im.size
+    if min(w, h) < IMAGE_MIN_SIDE:
+        raise ImageError(f"عکس خیلی کوچک است ({w}×{h}). حداقل ضلع ۳۲۰ پیکسل لازم است. {IMAGE_SIZE_HINT}")
+
+    # برش مرکزی برای نسبت‌های خیلی کشیده تا تلگرام چیزی را پنهان نکند
+    if w / h > IMAGE_MAX_ASPECT:
+        new_w = int(h * IMAGE_MAX_ASPECT)
+        left = (w - new_w) // 2
+        im = im.crop((left, 0, left + new_w, h))
+    elif h / w > IMAGE_MAX_ASPECT:
+        new_h = int(w * IMAGE_MAX_ASPECT)
+        top = (h - new_h) // 2
+        im = im.crop((0, top, w, top + new_h))
+
+    im.thumbnail((IMAGE_MAX_SIDE, IMAGE_MAX_SIDE))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    im.save(dest, "JPEG", quality=88, optimize=True)
+    return dest
+
+
 async def store_image(bot, file_id: str, target_dir: Path | None = None) -> str:
-    """عکس تلگرام را دانلود و روی دیسک ذخیره می‌کند. مسیر فایل را برمی‌گرداند."""
+    """عکس تلگرام را دانلود، استاندارد می‌کند و روی دیسک ذخیره می‌کند. مسیر JPEG نهایی را برمی‌گرداند."""
+    import tempfile
+
     target = Path(target_dir) if target_dir else image_dir()
     target.mkdir(parents=True, exist_ok=True)
     tg_file = await bot.get_file(file_id)
-    ext = Path(tg_file.file_path or "").suffix.lower() or ".jpg"
-    dest = target / f"{uuid.uuid4().hex}{ext}"
-    await bot.download_file(tg_file.file_path, destination=dest)
+    size = getattr(tg_file, "file_size", None)
+    if size and size > IMAGE_UPLOAD_MAX_BYTES:
+        raise ImageError(f"حجم عکس بیشتر از ۱۰ مگابایت است. {IMAGE_SIZE_HINT}")
+    with tempfile.TemporaryDirectory(prefix="img_") as tmp:
+        raw_path = Path(tmp) / "raw"
+        await bot.download_file(tg_file.file_path, destination=raw_path)
+        dest = target / f"{uuid.uuid4().hex}.jpg"
+        normalize_image(raw_path, dest)
     return str(dest)
 
 

@@ -1,4 +1,4 @@
-"""بسته هندلرها. با import کردن اینجا، زیرماژول‌ها بارگذاری می‌شوند."""
-from . import chat, common, shop
+"""بسته هندلرها. ترتیب ثبت روترها در main.py مهم است (منو اول، گفتگوی AI آخر)."""
+from . import buy, chat, menu, owner
 
-__all__ = ["chat", "common", "shop"]
+__all__ = ["buy", "chat", "menu", "owner"]

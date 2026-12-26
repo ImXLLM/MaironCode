@@ -731,7 +731,11 @@ async def test_full_backup_includes_zips_and_images_and_restores_them(db, tmp_pa
 
     bot = MagicMock()
     bot.get_file = AsyncMock(return_value=SimpleNamespace(file_path="photos/cover.jpg"))
-    bot.download_file = AsyncMock(side_effect=lambda fp, destination: Path(destination).write_bytes(b"IMGDATA"))
+    import io
+    from PIL import Image as _PILImage
+    _buf = io.BytesIO()
+    _PILImage.new("RGB", (1280, 720), (10, 80, 160)).save(_buf, "PNG")  # عکس واقعی ۱۶:۹
+    bot.download_file = AsyncMock(side_effect=lambda fp, destination: Path(destination).write_bytes(_buf.getvalue()))
     kept = {}
 
     async def keep(chat_id, document, caption):
@@ -759,7 +763,7 @@ async def test_full_backup_includes_zips_and_images_and_restores_them(db, tmp_pa
     async with database.async_session() as s:
         prod = (await s.execute(select(Product))).scalars().one()
     assert Path(prod.file_path).exists() and Path(prod.file_path).parent == r_store
-    assert Path(prod.image_path).read_bytes() == b"IMGDATA"
+    assert Path(prod.image_path).read_bytes()[:2] == b"\xff\xd8"  # JPEG استاندارد شده
     assert prod.image_file_id == "TG-FILE-1"
     await eng2.dispose()
 
