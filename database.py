@@ -34,7 +34,15 @@ from sqlalchemy.orm import DeclarativeBase, relationship
 
 # مسیر دیتابیس: در همان مسیر پروژه (و در Railway/Render قابل تغییر با متغیر DB_URL)
 DB_PATH = os.getenv("DB_PATH", os.path.join(os.path.dirname(__file__), "shop.db"))
-DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite+aiosqlite:///{DB_PATH}")
+_url = os.getenv("DATABASE_URL", f"sqlite+aiosqlite:///{DB_PATH}")
+
+# اگر آدرس PostgreSQL به صورت postgresql:// اومده باشد (مثل those در Railway)،
+# آن را به postgresql+asyncpg:// تبدیل می‌کنیم تا SQLAlchemy از موتور asyncpg استفاده کند
+# و نیازی به نصب psycopg نباشد.
+if _url.startswith("postgresql://"):
+    _url = _url.replace("postgresql://", "postgresql+asyncpg://", 1)
+
+DATABASE_URL = _url
 
 
 class Base(DeclarativeBase):
