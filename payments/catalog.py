@@ -7,6 +7,8 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+import zipfile
+
 from database import Product, get_session
 from payments import storage
 from payments.usdt import PaymentError, usdt_to_micro
@@ -46,6 +48,9 @@ async def add_digital_product(
     storage_dir: str = DEFAULT_STORAGE_DIR,
     image_file_id: Optional[str] = None,
     image_path: Optional[str] = None,
+    tags: Optional[str] = None,
+    category_id: Optional[int] = None,
+    active: bool = True,
 ) -> Product:
     name = (name or "").strip()
     if not name:
@@ -58,6 +63,11 @@ async def add_digital_product(
     size = src.stat().st_size
     if size == 0:
         raise PaymentError("فایل خالی است")
+    if not zipfile.is_zipfile(src):
+        raise PaymentError("فایل زیپ معتبر نیست")
+    with zipfile.ZipFile(src) as zf:
+        if zf.testzip() is not None:
+            raise PaymentError("فایل زیپ خراب است")
 
     key = f"{uuid.uuid4().hex}{src.suffix.lower() if src.suffix else '.bin'}"
     r2_key: Optional[str] = None
@@ -81,7 +91,7 @@ async def add_digital_product(
             price=price_micro / 1_000_000,
             currency="USDT",
             stock=0,
-            active=True,
+            active=active,
             product_type="digital",
             price_usdt_micro=price_micro,
             file_path=str(dest),
@@ -91,7 +101,14 @@ async def add_digital_product(
             license_text=license_text,
             image_file_id=image_file_id,
             image_path=image_path,
+            tags=tags,
+            category_id=category_id,
         )
         s.add(product)
         await s.flush()
         return product
+
+
+def effective_price_micro(product: Product) -> int:
+    """قیمت قابل پرداخت: قیمت تخفیفی اگر باشد، وگرنه قیمت اصلی."""
+    return product.sale_price_usdt_micro or product.price_usdt_micro

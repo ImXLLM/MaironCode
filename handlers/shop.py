@@ -183,6 +183,14 @@ async def handle_free_input(message: Message) -> None:
 
 
 async def _do_search(message: Message, query: str) -> None:
+    # اول محصولات دیجیتال (نام، توضیح، برچسب)؛ اگر نبود، جستجوی قبلی روی محصولات دیگر
+    from handlers.buy import find_digital, send_product_card
+    digital = await find_digital(query)
+    if digital:
+        await message.answer(f"🔍 {len(digital)} نتیجه برای «{query}»:")
+        for product, category in digital[:10]:
+            await send_product_card(message, product, category)
+        return
     async with get_session() as session:
         products = (
             await session.execute(

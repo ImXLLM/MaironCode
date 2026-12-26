@@ -89,9 +89,22 @@ class Product(Base):
     long_description = Column(Text, nullable=True)
     image_file_id = Column(String(255), nullable=True)   # شناسه‌ی عکس محصول در تلگرام
     image_path = Column(Text, nullable=True)              # کپی محلی عکس (در بک‌آپ هم هست)
+    tags = Column(Text, nullable=True)                    # برچسب‌ها با کاما: پایتون, داشبورد
+    sale_price_usdt_micro = Column(BigInteger, nullable=True)  # قیمت تخفیفی (NULL = بدون تخفیف)
 
     category = relationship("Category", back_populates="products")
     order_items = relationship("OrderItem", back_populates="product")
+
+
+class ProductImage(Base):
+    """عکس‌های اضافه‌ی گالری (عکس اصلی/کاور در خود Product است)."""
+    __tablename__ = "product_images"
+
+    id: int = Column(Integer, primary_key=True, autoincrement=True)
+    product_id: int = Column(ForeignKey("products.id"), nullable=False, index=True)
+    image_file_id = Column(String(255), nullable=True)
+    image_path = Column(Text, nullable=True)
+    position: int = Column(Integer, nullable=False, default=0)
 
 
 class Order(Base):

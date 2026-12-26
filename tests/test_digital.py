@@ -35,9 +35,20 @@ async def db(tmp_path, monkeypatch):
 
 
 def _zip(tmp_path, size=1024, name="product.zip"):
+    """یک زیپ واقعی با حجم تقریبی size می‌سازد (بررسی زیپ بعد از ثبت الزامی است)."""
+    import zipfile as _zf
     p = tmp_path / name
-    p.write_bytes(b"x" * size)
+    with _zf.ZipFile(p, "w", compression=_zf.ZIP_STORED) as zf:
+        zf.writestr("data.bin", b"x" * size)
     return str(p)
+
+
+def _zip_bytes(size=1024) -> bytes:
+    import io, zipfile as _zf
+    buf = io.BytesIO()
+    with _zf.ZipFile(buf, "w", compression=_zf.ZIP_STORED) as zf:
+        zf.writestr("data.bin", b"z" * size)
+    return buf.getvalue()
 
 
 # ---------- مهاجرت ستون‌ها ----------
@@ -75,7 +86,7 @@ async def test_add_digital_product_copies_file_and_stores_price(db, tmp_path):
                                   license_text="شخصی", storage_dir=str(tmp_path / "store"))
     assert p.price_usdt_micro == 25_000_000
     assert p.product_type == "digital"
-    assert p.file_size == 1024
+    assert p.file_size == Path(p.file_path).stat().st_size and p.file_size > 0
     assert (tmp_path / "store").exists()
     assert p.file_path.startswith(str(tmp_path / "store"))
 
@@ -347,7 +358,7 @@ def _doc(size=1024):
 
 
 async def _download(doc, destination):
-    destination.write_bytes(b"z" * 1024)
+    destination.write_bytes(_zip_bytes(1024))
     return destination
 
 
@@ -362,7 +373,8 @@ async def test_full_wizard_with_buttons_creates_product(db, tmp_path, monkeypatc
     await owner_mod.on_callback(_cb("ap:ver:1.0.0"), st)
     await owner_mod.on_description_text(_msg("قالب کامل"), st)
     await owner_mod.on_callback(_cb("ap:lic:personal"), st)
-    await owner_mod.on_callback(_cb("ap:skip"), st)  # عکس
+    await owner_mod.on_image(_photo_msg("COVER-ID"), st)
+    await owner_mod.on_callback(_cb("ap:imgdone"), st)
 
     doc_msg = _msg(document=_doc())
     doc_msg.bot.download = AsyncMock(side_effect=_download)
@@ -385,17 +397,23 @@ async def test_skip_buttons_leave_optional_fields_empty(db, tmp_path, monkeypatc
     await owner_mod.cmd_addproduct(_msg("/addproduct"), st)
     await owner_mod.on_name(_msg("ساده"), st)
     await owner_mod.on_callback(_cb("ap:price:5"), st)
-    await owner_mod.on_callback(_cb("ap:skip"), st)   # نسخه
-    await owner_mod.on_callback(_cb("ap:skip"), st)   # توضیح
-    await owner_mod.on_callback(_cb("ap:skip"), st)   # لایسنس
-    await owner_mod.on_callback(_cb("ap:skip"), st)   # عکس
+    await owner_mod.on_callback(_cb("ap:skip"), st)   # نسخه: اختیاری است
+    assert await st.get_state() == owner_mod.AddProduct.description.state
+    await owner_mod.on_callback(_cb("ap:skip"), st)   # توضیح: اجباری است، رد نمی‌شود
+    assert await st.get_state() == owner_mod.AddProduct.description.state
+    await owner_mod.on_description_text(_msg("توضیح"), st)
+    await owner_mod.on_callback(_cb("ap:skip"), st)   # لایسنس: اختیاری است
+    await owner_mod.on_callback(_cb("ap:imgdone"), st)  # بدون عکس: ادامه نمی‌دهد
+    assert await st.get_state() == owner_mod.AddProduct.image.state
+    await owner_mod.on_image(_photo_msg("COVER"), st)
+    await owner_mod.on_callback(_cb("ap:imgdone"), st)
     doc_msg = _msg(document=_doc())
     doc_msg.bot.download = AsyncMock(side_effect=_download)
     await owner_mod.on_file(doc_msg, st)
     await owner_mod.on_callback(_cb("ap:confirm"), st)
     async with db() as s:
         p = (await s.execute(select(Product))).scalars().one()
-    assert p.version is None and p.license_text is None and p.description == ""
+    assert p.version is None and p.license_text is None and p.description == "توضیح"
 
 
 async def test_typed_price_is_validated(db, monkeypatch):
@@ -461,8 +479,11 @@ async def test_oversized_file_is_refused(db, monkeypatch):
     await owner_mod.cmd_addproduct(_msg("/addproduct"), st)
     await owner_mod.on_name(_msg("x"), st)
     await owner_mod.on_callback(_cb("ap:price:5"), st)
-    for _ in range(4):  # نسخه، توضیح، لایسنس، عکس
-        await owner_mod.on_callback(_cb("ap:skip"), st)
+    await owner_mod.on_callback(_cb("ap:skip"), st)  # نسخه
+    await owner_mod.on_description_text(_msg("توضیح"), st)
+    await owner_mod.on_callback(_cb("ap:skip"), st)  # لایسنس
+    await owner_mod.on_image(_photo_msg("COVER"), st)
+    await owner_mod.on_callback(_cb("ap:imgdone"), st)
     m = _msg(document=_doc(size=30 * 1024 * 1024))
     await owner_mod.on_file(m, st)
     assert "۲۰ مگابایت" in m.answer.await_args.args[0]
@@ -594,9 +615,10 @@ async def test_wizard_stores_photo_file_id(db, tmp_path, monkeypatch):
     await owner_mod.on_name(_msg("با عکس"), st)
     await owner_mod.on_callback(_cb("ap:price:10"), st)
     await owner_mod.on_callback(_cb("ap:skip"), st)
-    await owner_mod.on_callback(_cb("ap:skip"), st)
+    await owner_mod.on_description_text(_msg("توضیح"), st)
     await owner_mod.on_callback(_cb("ap:skip"), st)
     await owner_mod.on_image(_photo_msg("PHOTO-ID"), st)
+    await owner_mod.on_callback(_cb("ap:imgdone"), st)
     assert await st.get_state() == owner_mod.AddProduct.file.state
     doc_msg = _msg(document=_doc())
     doc_msg.bot.download = AsyncMock(side_effect=_download)
@@ -614,7 +636,7 @@ async def test_image_text_gets_reminder(db, monkeypatch):
     await owner_mod.on_name(_msg("x"), st)
     await owner_mod.on_callback(_cb("ap:price:5"), st)
     await owner_mod.on_callback(_cb("ap:skip"), st)
-    await owner_mod.on_callback(_cb("ap:skip"), st)
+    await owner_mod.on_description_text(_msg("توضیح"), st)
     await owner_mod.on_callback(_cb("ap:skip"), st)
     m = _msg("نه عکس")
     await owner_mod.on_image_text(m, st)
@@ -742,3 +764,11 @@ async def test_image_download_failure_is_reported_in_backup(db, tmp_path, monkey
     bot.send_document = AsyncMock()
     result = await backup_mod.run_backup_once(bot, OWNER)
     assert any("عکس" in m for m in result["missing"])
+
+
+def test_missing_required_fields_block_save(tmp_path):
+    """محصول بدون توضیح یا عکس ذخیره نمی‌شود."""
+    from handlers.owner import missing_required
+    assert missing_required({"description": "", "image_file_id": None}) == ["توضیح", "عکس"]
+    assert missing_required({"description": "ok", "image_file_id": None}) == ["عکس"]
+    assert missing_required({"description": "ok", "image_file_id": "P"}) == []
