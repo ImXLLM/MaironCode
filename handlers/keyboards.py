@@ -30,9 +30,10 @@ BTN_SALES = "📊 گزارش فروش"
 BTN_PANEL = "🛠 پنل مدیریت"
 BTN_TICKETS = "🎫 تیکت‌های باز"
 BTN_LOOKUP = "👤 جستجوی خریدار"
+BTN_TREASURY = "🏦 موجودی خزانه"
 
 # همه‌ی دکمه‌های مالک؛ خریدار هیچ‌کدام را نمی‌بیند
-OWNER_BUTTONS = (BTN_PANEL, BTN_ADD, BTN_PRODUCTS, BTN_SALES, BTN_BACKUP, BTN_TICKETS, BTN_LOOKUP)
+OWNER_BUTTONS = (BTN_PANEL, BTN_ADD, BTN_PRODUCTS, BTN_SALES, BTN_BACKUP, BTN_TICKETS, BTN_LOOKUP, BTN_TREASURY)
 
 
 class AiChat(StatesGroup):
@@ -78,6 +79,7 @@ def panel_keyboard() -> ReplyKeyboardMarkup:
         [_btn(BTN_ADD, STYLE_HELP), _btn(BTN_PRODUCTS, STYLE_BROWSE)],
         [_btn(BTN_TICKETS, STYLE_SUPPORT), _btn(BTN_LOOKUP, STYLE_BROWSE)],
         [_btn(BTN_SALES, STYLE_BROWSE), _btn(BTN_BACKUP)],
+        [_btn(BTN_TREASURY, STYLE_BROWSE)],
         [_btn(BTN_BACK, STYLE_SUPPORT)],
     ]
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)

@@ -20,12 +20,15 @@ from handlers.keyboards import (
     BTN_LOOKUP,
     BTN_PANEL,
     BTN_TICKETS,
+    BTN_TREASURY,
     Lookup,
     main_menu_keyboard,
     panel_keyboard,
 )
 from handlers.owner import is_owner
 from payments.models import Invoice
+from payments.networks import load_networks
+from payments.treasury import read_balances
 from payments.usdt import format_micro
 
 router = Router()
@@ -130,4 +133,27 @@ async def run_lookup(message: Message, state: FSMContext) -> None:
         lines.append(f"• تیکت #{t.id}: {support.STATUS_FA.get(t.status, t.status)}")
     for inv_id, amount in recent:
         lines.append(f"• سفارش #{inv_id}: {format_micro(amount)} USDT")
+    await message.answer("\n".join(lines), reply_markup=panel_keyboard())
+
+
+@router.message(F.text == BTN_TREASURY)
+async def show_treasury(message: Message, state: FSMContext) -> None:
+    """موجودی خزانه: فقط خواندن. هیچ دکمه‌ی انتقال یا برداشتی وجود ندارد."""
+    await state.clear()
+    if not is_owner(message.from_user.id):
+        await message.answer(DENIED, reply_markup=main_menu_keyboard(message.from_user.id))
+        return
+    nets = load_networks()
+    if not nets:
+        await message.answer("هیچ شبکه‌ی پرداختی تنظیم نشده است.", reply_markup=panel_keyboard())
+        return
+    balances = await read_balances(nets)
+    lines = ["🏦 موجودی خزانه (فقط خواندنی)"]
+    for b in balances:
+        if b.micro is None:
+            lines.append(f"• {b.network} {b.token}: ⚠️ {b.error}")
+        else:
+            lines.append(f"• {b.network} {b.token}: {format_micro(b.micro)} USDT")
+    lines.append("")
+    lines.append("این مقدار کل موجودی آدرس دریافت است و شامل مبلغ‌های تأیید‌نشده هم می‌شود.")
     await message.answer("\n".join(lines), reply_markup=panel_keyboard())

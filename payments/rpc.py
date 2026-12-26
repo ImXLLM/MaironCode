@@ -109,6 +109,10 @@ class RpcClient:
         block = await self._call("eth_getBlockByNumber", [hex(number), False])
         return int(block["timestamp"], 16)
 
+    async def eth_call(self, to: str, data: str) -> str:
+        """فراخوانی فقط‌خواندنی یک قرارداد (eth_call). هیچ تراکنشی ساخته یا فرستاده نمی‌شود."""
+        return await self._call("eth_call", [{"to": to, "data": data}, "latest"])
+
     async def aclose(self) -> None:
         await self._client.aclose()
 
