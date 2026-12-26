@@ -1,29 +1,26 @@
 """زمان و مکان یکپارچه‌ی فروشگاه.
 
 همه‌ی زمان‌ها در دیتابیس به‌صورت یونیکس (ثانیه، UTC) ذخیره می‌شوند.
-منطقه‌ی زمانی فروشگاه (SHOP_TIMEZONE) فقط برای نمایش به کاربر و
-تعیین «امروز» در گزارش‌ها و پرامپت هوش مصنوعی استفاده می‌شود.
+منطقه‌ی زمانی فروشگاه ثابت UTC است. نمایش، مهلت‌ها، گزارش‌ها و «امروز» همه روی UTC هستند.
+متغیر SHOP_TIMEZONE دیگر این مقدار را تغییر نمی‌دهد؛ اگر مقدار غیر UTC تنظیم شده باشد، فقط هشدار ثبت می‌شود.
 """
 from __future__ import annotations
 
+import logging
 import os
 import time
 from datetime import UTC, datetime, timedelta, tzinfo
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from zoneinfo import ZoneInfo
 
-DEFAULT_TIMEZONE = "Africa/Cairo"
-
-
-def load_timezone(name: str | None) -> ZoneInfo:
-    """نام منطقه‌ی زمانی را بررسی می‌کند. نام نامعتبر یعنی خطای تنظیمات، نه حدس زدن."""
-    key = (name or "").strip() or DEFAULT_TIMEZONE
-    try:
-        return ZoneInfo(key)
-    except (ZoneInfoNotFoundError, ValueError) as exc:
-        raise ValueError(f"SHOP_TIMEZONE نامعتبر است: {key!r} (نمونه: Africa/Cairo، Europe/Amsterdam)") from exc
+log = logging.getLogger("timeutil")
+SHOP_TIMEZONE_NAME = "UTC"
 
 
-SHOP_TZ: tzinfo = load_timezone(os.getenv("SHOP_TIMEZONE"))
+SHOP_TZ: tzinfo = ZoneInfo(SHOP_TIMEZONE_NAME)
+
+_configured = (os.getenv("SHOP_TIMEZONE") or "").strip()
+if _configured and _configured != SHOP_TIMEZONE_NAME:
+    log.warning("SHOP_TIMEZONE=%r نادیده گرفته شد؛ منطقه‌ی زمانی فروشگاه همیشه %s است", _configured, SHOP_TIMEZONE_NAME)
 
 WEEKDAYS = ("دوشنبه", "سه‌شنبه", "چهارشنبه", "پنجشنبه", "جمعه", "شنبه", "یک‌شنبه")
 

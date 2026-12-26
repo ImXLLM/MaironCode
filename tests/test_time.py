@@ -18,11 +18,20 @@ def _ts(*args) -> int:
     return int(datetime(*args, tzinfo=CAIRO).timestamp())
 
 
-def test_invalid_timezone_fails_loudly():
-    with pytest.raises(ValueError, match="SHOP_TIMEZONE"):
-        timeutil.load_timezone("Mars/Olympus")
-    assert timeutil.load_timezone("").key == timeutil.DEFAULT_TIMEZONE
-    assert timeutil.load_timezone("Europe/Amsterdam").key == "Europe/Amsterdam"
+def test_shop_timezone_is_fixed_utc(monkeypatch):
+    assert timeutil.SHOP_TZ == UTC or str(timeutil.SHOP_TZ) == "UTC"
+    assert timeutil.fmt_local(0, with_zone=True) == "1970-01-01 00:00 (UTC)"
+
+
+def test_shop_timezone_env_var_cannot_change_zone(monkeypatch, caplog):
+    import importlib
+    monkeypatch.setenv("SHOP_TIMEZONE", "Africa/Cairo")
+    with caplog.at_level("WARNING", logger="timeutil"):
+        reloaded = importlib.reload(timeutil)
+    assert reloaded.SHOP_TZ.key == "UTC"
+    assert any("نادیده گرفته شد" in r.message for r in caplog.records)
+    monkeypatch.delenv("SHOP_TIMEZONE")
+    importlib.reload(timeutil)
 
 
 def test_local_clock_follows_dst_of_shop_timezone(monkeypatch):
@@ -116,7 +125,7 @@ async def test_sales_window_counts_by_payment_time(db, monkeypatch):
     assert "امروز (از نیمه‌شب محلی): 1 فروش" in report  # ساعت ۱۲ ظهر؛ پرداخت ۱۱ صبح امروز است
     assert "2026-12-26 11:00" in report
     assert "همه‌ی زمان: 2 فروش" in report
-    assert "Africa/Cairo" in report
+    assert "(Africa/Cairo)" in report
 
 
 async def test_sales_today_starts_at_local_midnight(db, monkeypatch):

@@ -1,3 +1,5 @@
+from zoneinfo import ZoneInfo
+
 """تایم‌لاین صورتحساب: هر تغییر وضعیت یک رویداد ثبت می‌کند و /track آن را به زمان محلی نشان می‌دهد."""
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -149,7 +151,7 @@ async def _seed_invoice(db, user=BUYER):
 
 
 async def test_track_shows_invoice_timeline_to_buyer_only(db, monkeypatch):
-    monkeypatch.setattr(timeutil, "SHOP_TZ", timeutil.load_timezone("Africa/Cairo"))
+    monkeypatch.setattr(timeutil, "SHOP_TZ", ZoneInfo("Africa/Cairo"))
     inv = await _seed_invoice(db)
     monkeypatch.setattr(issues, "is_owner", lambda uid: uid == OWNER)
 
@@ -168,7 +170,7 @@ async def test_track_shows_invoice_timeline_to_buyer_only(db, monkeypatch):
 
 
 async def test_timeline_shows_local_clock(db, monkeypatch):
-    monkeypatch.setattr(timeutil, "SHOP_TZ", timeutil.load_timezone("Africa/Cairo"))
+    monkeypatch.setattr(timeutil, "SHOP_TZ", ZoneInfo("Africa/Cairo"))
     async with db() as s:
         s.add(InvoiceEvent(invoice_id=5, at=1800000000, kind="CREATED", detail=""))
         await s.commit()

@@ -16,12 +16,13 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 from sqlalchemy import func, select
 
+import timeutil
 from database import Product, get_session
 from handlers.keyboards import BTN_SALES
 from handlers.owner import is_owner
 from payments.models import Invoice
 from payments.usdt import format_micro
-from timeutil import SHOP_TZ, fmt_local, local_midnight_ts, now_ts
+from timeutil import fmt_local, local_midnight_ts, now_ts
 
 router = Router()
 
@@ -89,7 +90,7 @@ async def build_sales_report(now: int | None = None) -> str:
 
     avg = all_total // all_count if all_count else 0
     lines = [
-        f"📊 گزارش فروش ({SHOP_TZ.key})",
+        f"📊 گزارش فروش ({timeutil.SHOP_TZ.key})",
         f"الان: {fmt_local(now)}",
         "",
         f"همه‌ی زمان: {all_count} فروش، درآمد {format_micro(all_total)} USDT",

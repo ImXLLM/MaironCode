@@ -1,3 +1,5 @@
+from zoneinfo import ZoneInfo
+
 """آزمون‌های property و fuzz برای محاسبات پول، تجزیه‌ی ورودی‌های شبکه، و مرزهای متن.
 
 به‌جای چند مثال دستی، هر ویژگی برای صدها ورودی تصادفی (و مرزی) بررسی می‌شود.
@@ -29,7 +31,7 @@ from payments.usdt import (
     raw_to_micro,
     usdt_to_micro,
 )
-from timeutil import fmt_remaining, load_timezone, local_midnight_ts, to_local
+from timeutil import fmt_remaining, local_midnight_ts, to_local
 
 FAST = settings(max_examples=300, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 TOPIC0 = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
@@ -236,7 +238,7 @@ def test_remaining_time_text_is_monotonic(seconds):
 @FAST
 @given(st.integers(min_value=1_000_000_000, max_value=4_000_000_000))
 def test_local_midnight_is_at_most_one_local_day_ago(now):
-    tz = load_timezone("Africa/Cairo")
+    tz = ZoneInfo("Africa/Cairo")
     import timeutil
     original = timeutil.SHOP_TZ
     timeutil.SHOP_TZ = tz
