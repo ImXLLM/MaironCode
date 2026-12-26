@@ -50,6 +50,16 @@ class PaymentIssue(Base):
     created_at = Column(BigInteger, nullable=False)
 
 
+class WorkerHeartbeat(Base):
+    """ضربان حلقه‌ی پرداخت: آخرین اجرا و آخرین اجرای بدون خطا."""
+    __tablename__ = "worker_heartbeats"
+
+    name = Column(String(32), primary_key=True)
+    last_beat = Column(BigInteger, nullable=False)
+    last_ok = Column(BigInteger, nullable=True)
+    last_error = Column(Text, nullable=True)
+
+
 class ConsumedTransfer(Base):
     """هر لاگ Transfer در هر شبکه فقط یک بار پردازش می‌شود."""
 

@@ -3,6 +3,8 @@
 کارهای محصول، فروش، بک‌آپ در همان هندلرهای قبلی می‌مانند؛ این فایل ورودی پنل،
 تیکت‌های باز و جستجوی خریدار را اضافه می‌کند. همه‌ی بخش‌ها فقط برای مالک هستند.
 """
+from datetime import UTC
+
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -17,6 +19,7 @@ from sqlalchemy import func, select
 from database import SupportTicket, get_session
 from handlers import support
 from handlers.keyboards import (
+    BTN_HEALTH,
     BTN_LOOKUP,
     BTN_PANEL,
     BTN_TICKETS,
@@ -26,6 +29,7 @@ from handlers.keyboards import (
     panel_keyboard,
 )
 from handlers.owner import is_owner
+from payments.health import read_status
 from payments.models import Invoice
 from payments.networks import load_networks
 from payments.treasury import read_balances
@@ -156,4 +160,32 @@ async def show_treasury(message: Message, state: FSMContext) -> None:
             lines.append(f"• {b.network} {b.token}: {format_micro(b.micro)} USDT")
     lines.append("")
     lines.append("این مقدار کل موجودی آدرس دریافت است و شامل مبلغ‌های تأیید‌نشده هم می‌شود.")
+    await message.answer("\n".join(lines), reply_markup=panel_keyboard())
+
+
+HEALTH_ICON = {"OK": "✅", "STALE": "⚠️", "NEVER": "❔"}
+
+
+@router.message(F.text == BTN_HEALTH)
+async def show_health(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    if not is_owner(message.from_user.id):
+        await message.answer(DENIED, reply_markup=main_menu_keyboard(message.from_user.id))
+        return
+    import time
+    from datetime import datetime
+
+    def fmt(ts: int | None) -> str:
+        return datetime.fromtimestamp(ts, tz=UTC).strftime("%Y-%m-%d %H:%M:%S UTC") if ts else "—"
+
+    st = await read_status(int(time.time()))
+    lines = [
+        f"🩺 ربات پرداخت: {HEALTH_ICON[st.state]} {st.state}",
+        f"آخرین ضربان: {fmt(st.last_beat)}",
+        f"آخرین اجرای بدون خطا: {fmt(st.last_ok)}",
+    ]
+    if st.last_error:
+        lines.append(f"آخرین خطا: {st.last_error}")
+    if st.state == "STALE":
+        lines.append("ربات پرداخت احتمالاً خاموش یا گیر کرده است. Railway را بررسی کنید.")
     await message.answer("\n".join(lines), reply_markup=panel_keyboard())

@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from database import Product, get_session
 from payments import storage
+from payments.health import record_beat
 from payments.models import Invoice
 from payments.networks import Network, load_networks
 from payments.rpc import RpcClient
@@ -222,7 +223,16 @@ async def payment_tick(bot: Bot, nets: dict[str, Network]) -> dict:
         finally:
             await rpc.aclose()
     report["delivered"] = await deliver_paid(bot)
+    errors = [f"{k}: {v['error']}" for k, v in report.items() if isinstance(v, dict) and "error" in v]
+    await record_beat(int(time.time()), error="; ".join(errors) or None)
     return report
+
+
+async def _safe_beat(error: str) -> None:
+    try:
+        await record_beat(int(time.time()), error=error)
+    except Exception:
+        log.exception("could not record heartbeat")
 
 
 async def run_payment_loop(bot: Bot, interval: int = 15) -> None:
@@ -236,6 +246,7 @@ async def run_payment_loop(bot: Bot, interval: int = 15) -> None:
             await payment_tick(bot, nets)
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as exc:
             log.exception("payment tick crashed")
+            await _safe_beat(str(exc))
         await asyncio.sleep(interval)
