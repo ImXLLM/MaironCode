@@ -1,5 +1,4 @@
 """منوی خریدار/مالک، حالت گفتگوی AI، و استانداردسازی عکس محصول."""
-import io
 
 import pytest
 from PIL import Image
@@ -41,6 +40,7 @@ def test_menu_rows_are_compact(monkeypatch):
 @pytest.mark.asyncio
 async def test_owner_only_handler_rejects_buyer(monkeypatch):
     from unittest.mock import AsyncMock, MagicMock
+
     from handlers import menu
 
     monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))

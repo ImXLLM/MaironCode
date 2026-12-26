@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import Any, Optional
+from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 from sqlalchemy import or_, select
@@ -31,7 +31,7 @@ mcp = FastMCP(
 )
 
 
-def _product_dict(product: Product, category_name: Optional[str]) -> dict[str, Any]:
+def _product_dict(product: Product, category_name: str | None) -> dict[str, Any]:
     return {
         "id": product.id,
         "name": product.name,
@@ -59,7 +59,7 @@ async def list_categories() -> list[dict[str, Any]]:
 
 @mcp.tool()
 async def list_products(
-    category: Optional[str] = None,
+    category: str | None = None,
     in_stock_only: bool = False,
     limit: int = 50,
 ) -> list[dict[str, Any]]:

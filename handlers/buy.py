@@ -2,19 +2,25 @@
 import logging
 from pathlib import Path
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.filters import Command, CommandObject
-from aiogram import F
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Message
+from aiogram.types import (
+    CallbackQuery,
+    FSInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InputMediaPhoto,
+    Message,
+)
 from sqlalchemy import or_, select
 from sqlalchemy.orm import selectinload
 
 from database import Product, ProductImage, get_session
 from handlers.card import format_card, product_fields
-from payments.networks import load_networks
 from payments.catalog import effective_price_micro
+from payments.networks import load_networks
 from payments.service import INVOICE_TTL_SECS, create_invoice, verify_tx_hash
 from payments.usdt import PaymentError, format_micro
 
@@ -154,12 +160,12 @@ async def on_buy_button(cb: CallbackQuery) -> None:
     log.info("buy button clicked: user=%s data=%s", cb.from_user.id, cb.data)
     try:
         await cb.answer()
-    except Exception:  # noqa: BLE001 - پاسخ به کلیک نباید مانع ساخت صورتحساب شود
+    except Exception:
         log.exception("answer_callback_query failed")
     try:
         product_id = int(cb.data.split(":", 1)[1])
         await start_purchase(cb.message.answer, cb.from_user.id, product_id, None)
-    except Exception:  # noqa: BLE001
+    except Exception:
         log.exception("buy button failed: data=%s", cb.data)
         await cb.message.answer("⚠️ ساخت صورتحساب انجام نشد. دوباره تلاش کنید، یا به مالک خبر دهید.")
 
@@ -248,7 +254,7 @@ async def on_tx_hash(message: Message, state: FSMContext) -> None:
     except PaymentError as exc:
         await message.answer(f"⚠️ {exc}\nهش درست را دوباره بفرستید، یا /cancel.")
         return
-    except Exception:  # noqa: BLE001
+    except Exception:
         log.exception("verify_tx_hash failed for invoice %s", data.get("invoice_id"))
         await message.answer("⚠️ بررسی تراکنش انجام نشد. دوباره تلاش کنید یا به مالک خبر دهید.")
         return

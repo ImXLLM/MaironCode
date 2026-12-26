@@ -6,7 +6,13 @@ from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 
-from handlers.keyboards import BTN_BACK, BTN_SUPPORT, Support, main_menu_keyboard, owner_id
+from handlers.keyboards import (
+    BTN_BACK,
+    BTN_SUPPORT,
+    Support,
+    main_menu_keyboard,
+    owner_id,
+)
 
 router = Router()
 log = logging.getLogger("support")
@@ -44,7 +50,7 @@ async def forward_to_owner(message: Message, state: FSMContext) -> None:
             f"برای جواب: /reply {user.id} متن",
         )
         await message.bot.forward_message(chat_id=oid, from_chat_id=message.chat.id, message_id=message.message_id)
-    except Exception:  # noqa: BLE001
+    except Exception:
         log.exception("support forward failed")
         await message.answer("⚠️ ارسال پیام انجام نشد. دوباره تلاش کنید.", reply_markup=main_menu_keyboard(user.id))
         return
@@ -63,5 +69,5 @@ async def cmd_reply(message: Message, command: CommandObject, bot: Bot) -> None:
     try:
         await bot.send_message(int(parts[0]), f"📞 پاسخ پشتیبانی:\n\n{parts[1]}")
         await message.answer("✅ ارسال شد.")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         await message.answer(f"⚠️ ارسال نشد: {exc}")

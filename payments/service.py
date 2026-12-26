@@ -11,8 +11,8 @@ from __future__ import annotations
 import re
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, Optional
 
 from sqlalchemy import select
 
@@ -21,7 +21,6 @@ from payments.models import ConsumedTransfer, Invoice
 from payments.networks import Network
 from payments.rpc import RpcClient
 from payments.usdt import (
-    TRANSFER_TOPIC0,
     PaymentError,
     decode_transfer_log,
     format_micro,
@@ -44,9 +43,9 @@ async def create_invoice(
     base_micro: int,
     net: Network,
     token,
-    product_id: Optional[int] = None,
+    product_id: int | None = None,
     ttl: int = INVOICE_TTL_SECS,
-    now: Optional[int] = None,
+    now: int | None = None,
     rand: Callable[[], int] = lambda: secrets.randbits(32),
 ) -> Invoice:
     if base_micro <= 0:
@@ -100,7 +99,7 @@ async def verify_tx_hash(
     tx_hash: str,
     nets: dict[str, Network],
     rpc_factory: Callable[[str], RpcClient] = RpcClient,
-    now: Optional[int] = None,
+    now: int | None = None,
 ) -> VerifyOutcome:
     """هش تراکنشی که خریدار فرستاده را دقیقاً بررسی می‌کند."""
     tx = (tx_hash or "").strip().lower()
@@ -210,7 +209,7 @@ async def _expire(now: int) -> int:
         return len(rows)
 
 
-async def settle_tick(net: Network, rpc: RpcClient, now: Optional[int] = None) -> dict:
+async def settle_tick(net: Network, rpc: RpcClient, now: int | None = None) -> dict:
     """تأیید تأییدهای تراکنش‌های ثبت‌شده و انقضای صورتحساب‌های قدیمی."""
     cid = await rpc.chain_id()
     if cid != net.chain_id:

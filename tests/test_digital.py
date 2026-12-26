@@ -1,3 +1,5 @@
+from typing import ClassVar
+
 """تست‌های فروش دیجیتال: مهاجرت ستون‌ها، ثبت محصول، لینک R2، تحویل، و فرمان خرید."""
 import sqlite3
 from unittest.mock import AsyncMock, MagicMock
@@ -44,7 +46,8 @@ def _zip(tmp_path, size=1024, name="product.zip"):
 
 
 def _zip_bytes(size=1024) -> bytes:
-    import io, zipfile as _zf
+    import io
+    import zipfile as _zf
     buf = io.BytesIO()
     with _zf.ZipFile(buf, "w", compression=_zf.ZIP_STORED) as zf:
         zf.writestr("data.bin", b"z" * size)
@@ -240,7 +243,7 @@ class ChainRpc:
     """RPC جعلی: رسید تراکنش، زمان بلاک، و tip قابل تنظیم."""
 
     tip = 100
-    receipts: dict = {}
+    receipts: ClassVar[dict] = {}
 
     def __init__(self, url, client=None):
         pass
@@ -264,8 +267,8 @@ class ChainRpc:
 
 async def test_end_to_end_purchase_to_delivery(db, tmp_path, monkeypatch):
     """خرید → صورتحساب → ارسال هش → تأیید تعداد بلاک → تحویل فایل (یک بار)."""
-    from payments.usdt import TRANSFER_TOPIC0
     from payments import service as pay_service
+    from payments.usdt import TRANSFER_TOPIC0
     monkeypatch.setattr(worker, "RpcClient", ChainRpc)
     p = await add_digital_product("قالب کامل", "25", _zip(tmp_path), version="2.0",
                                   storage_dir=str(tmp_path / "s"))
@@ -321,10 +324,11 @@ async def test_end_to_end_purchase_to_delivery(db, tmp_path, monkeypatch):
 
 # ---------- افزودن محصول با دکمه‌ها (مالک) ----------
 
-from aiogram.fsm.storage.memory import MemoryStorage  # noqa: E402
-from aiogram.fsm.context import FSMContext  # noqa: E402
-from aiogram.fsm.storage.base import StorageKey  # noqa: E402
-from handlers import owner as owner_mod  # noqa: E402
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.storage.base import StorageKey
+from aiogram.fsm.storage.memory import MemoryStorage
+
+from handlers import owner as owner_mod
 
 OWNER = 777
 
@@ -506,9 +510,9 @@ async def test_oversized_file_is_refused(db, monkeypatch):
 
 # ---------- بک‌آپ و بازیابی ----------
 
-import json as _json  # noqa: E402
-import backup as backup_mod  # noqa: E402
-from pathlib import Path  # noqa: E402
+from pathlib import Path
+
+import backup as backup_mod
 
 
 async def test_backup_roundtrip_restores_everything(db, tmp_path, monkeypatch):
@@ -715,8 +719,8 @@ async def test_mcp_exposes_image_and_fields(db):
 # ---------- بک‌آپ کامل: زیپ + عکس + دیتابیس ----------
 
 async def test_full_backup_includes_zips_and_images_and_restores_them(db, tmp_path, monkeypatch):
-    from types import SimpleNamespace
     import tarfile as _tar
+    from types import SimpleNamespace
     monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
     store = tmp_path / "store"
     images = tmp_path / "images"
@@ -732,6 +736,7 @@ async def test_full_backup_includes_zips_and_images_and_restores_them(db, tmp_pa
     bot = MagicMock()
     bot.get_file = AsyncMock(return_value=SimpleNamespace(file_path="photos/cover.jpg"))
     import io
+
     from PIL import Image as _PILImage
     _buf = io.BytesIO()
     _PILImage.new("RGB", (1280, 720), (10, 80, 160)).save(_buf, "PNG")  # عکس واقعی ۱۶:۹
@@ -837,9 +842,10 @@ async def test_buy_button_failure_is_reported_not_silent(db, tmp_path, monkeypat
 
 def test_telegram_id_columns_are_bigint():
     """آیدی تلگرام از int32 بزرگ‌تر است؛ ستون‌هایش باید BIGINT باشند (در PostgreSQL خطا می‌داد)."""
-    import payments.models  # noqa: F401
-    from database import Base, TELEGRAM_ID_COLUMNS
     from sqlalchemy import BigInteger
+
+    import payments.models  # noqa: F401
+    from database import TELEGRAM_ID_COLUMNS, Base
     for table, column in TELEGRAM_ID_COLUMNS:
         col = Base.metadata.tables[table].columns[column]
         assert isinstance(col.type, BigInteger), f"{table}.{column} is {col.type}"

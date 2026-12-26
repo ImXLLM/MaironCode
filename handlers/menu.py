@@ -4,15 +4,25 @@
 (مثلاً انتظار هش یا گفتگوی AI) را می‌بندند.
 """
 from aiogram import F, Router
-from aiogram.filters import CommandStart, Command
+from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message
 
 from handlers.buy import search_digital, send_digital_catalog
 from handlers.keyboards import (
-    BTN_ADD, BTN_AI, BTN_BACK, BTN_BACKUP, BTN_HELP, BTN_PRODUCTS, BTN_SEARCH, BTN_SHOP,
-    AiChat, ai_keyboard, HELP_TEXT, main_menu_keyboard,
+    BTN_ADD,
+    BTN_AI,
+    BTN_BACK,
+    BTN_BACKUP,
+    BTN_HELP,
+    BTN_PRODUCTS,
+    BTN_SEARCH,
+    BTN_SHOP,
+    HELP_TEXT,
+    AiChat,
+    ai_keyboard,
+    main_menu_keyboard,
 )
 from handlers.owner import cmd_addproduct, cmd_backup, cmd_products, is_owner
 

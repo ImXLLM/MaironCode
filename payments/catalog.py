@@ -4,10 +4,8 @@ from __future__ import annotations
 import os
 import shutil
 import uuid
-from pathlib import Path
-from typing import Optional
-
 import zipfile
+from pathlib import Path
 
 from database import Product, get_session
 from payments import storage
@@ -99,13 +97,13 @@ async def add_digital_product(
     price_usdt: str,
     file_path: str,
     description: str = "",
-    version: Optional[str] = None,
-    license_text: Optional[str] = None,
+    version: str | None = None,
+    license_text: str | None = None,
     storage_dir: str = DEFAULT_STORAGE_DIR,
-    image_file_id: Optional[str] = None,
-    image_path: Optional[str] = None,
-    tags: Optional[str] = None,
-    category_id: Optional[int] = None,
+    image_file_id: str | None = None,
+    image_path: str | None = None,
+    tags: str | None = None,
+    category_id: int | None = None,
     active: bool = True,
 ) -> Product:
     name = (name or "").strip()
@@ -126,7 +124,7 @@ async def add_digital_product(
             raise PaymentError("فایل زیپ خراب است")
 
     key = f"{uuid.uuid4().hex}{src.suffix.lower() if src.suffix else '.bin'}"
-    r2_key: Optional[str] = None
+    r2_key: str | None = None
     if size > storage.MAX_TELEGRAM_UPLOAD:
         if not storage.r2_configured():
             raise PaymentError(

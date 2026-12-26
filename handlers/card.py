@@ -1,7 +1,7 @@
 """کارت نمایش محصول: یک قالب برای فروشگاه، پیش‌نمایش مالک و فهرست مدیریت."""
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 from payments.usdt import format_micro
 
@@ -11,7 +11,7 @@ def pretty_usdt(micro: int) -> str:
     return format_micro(micro).rstrip("0").rstrip(".")
 
 
-def tags_line(tags: Optional[str]) -> str:
+def tags_line(tags: str | None) -> str:
     items = [t.strip().replace(" ", "_") for t in (tags or "").split(",") if t.strip()]
     return " ".join(f"#{t}" for t in items)
 
@@ -37,7 +37,7 @@ def format_card(f: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def product_fields(p, category_name: Optional[str] = None) -> dict[str, Any]:
+def product_fields(p, category_name: str | None = None) -> dict[str, Any]:
     """فیلدهای کارت از یک ردیف Product."""
     sale = p.sale_price_usdt_micro
     return {

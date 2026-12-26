@@ -1,10 +1,10 @@
 """کیبوردها و متن دکمه‌های منو. منوی مالک فقط برای OWNER_TELEGRAM_ID دیده می‌شود."""
 from __future__ import annotations
 
+import os
+
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import KeyboardButton, ReplyKeyboardMarkup
-
-import os
 
 from handlers.owner import is_owner
 

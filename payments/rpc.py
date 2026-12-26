@@ -1,14 +1,13 @@
 """کلاینت JSON-RPC نازک برای Base (فقط متدهای لازم)."""
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 import httpx
 
 
-
 class RpcClient:
-    def __init__(self, url: str, client: Optional[httpx.AsyncClient] = None) -> None:
+    def __init__(self, url: str, client: httpx.AsyncClient | None = None) -> None:
         self.url = url
         self._client = client or httpx.AsyncClient(timeout=10.0)
 
@@ -29,7 +28,7 @@ class RpcClient:
     async def block_number(self) -> int:
         return int(await self._call("eth_blockNumber", []), 16)
 
-    async def get_receipt(self, tx_hash: str) -> Optional[dict[str, Any]]:
+    async def get_receipt(self, tx_hash: str) -> dict[str, Any] | None:
         """رسید تراکنش؛ اگر هنوز در بلاک نیست یا وجود ندارد، None."""
         return await self._call("eth_getTransactionReceipt", [tx_hash])
 

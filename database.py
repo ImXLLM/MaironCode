@@ -9,9 +9,8 @@
 from __future__ import annotations
 
 import os
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
-from typing import AsyncIterator, Optional
 
 from sqlalchemy import (
     BigInteger,
@@ -25,13 +24,14 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    inspect,
+    text,
 )
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
-from sqlalchemy import inspect, text
 from sqlalchemy.orm import DeclarativeBase, relationship
 
 # مسیر دیتابیس: در همان مسیر پروژه (و در Railway/Render قابل تغییر با متغیر DB_URL)
@@ -60,7 +60,7 @@ class Category(Base):
 
     id: int = Column(Integer, primary_key=True, autoincrement=True)
     name: str = Column(String(100), nullable=False, unique=True)
-    description: Optional[str] = Column(Text, nullable=True)
+    description: str | None = Column(Text, nullable=True)
 
     products = relationship("Product", back_populates="category", cascade="all, delete-orphan")
 
@@ -70,11 +70,11 @@ class Product(Base):
 
     id: int = Column(Integer, primary_key=True, autoincrement=True)
     name: str = Column(String(200), nullable=False, index=True)
-    description: Optional[str] = Column(Text, nullable=True)
+    description: str | None = Column(Text, nullable=True)
     price: float = Column(Float, nullable=False)          # قیمت به واحد اصلی (مثل تومان/یورو)
     currency: str = Column(String(10), default="EUR")
     stock: int = Column(Integer, default=0)        # موجودی انبار
-    category_id: Optional[int] = Column(ForeignKey("categories.id"), nullable=True)
+    category_id: int | None = Column(ForeignKey("categories.id"), nullable=True)
     active: bool = Column(Boolean, default=True)
     created_at: DateTime = Column(DateTime, default=func.now())
 
@@ -114,8 +114,8 @@ class Order(Base):
     user_id: int = Column(BigInteger, index=True, nullable=False)  # Telegram user id (بزرگ‌تر از int32)
     status: str = Column(String(30), default="pending")  # pending/paid/shipped/delivered/cancelled
     total_price: float = Column(Float, nullable=False, default=0.0)
-    shipping_address: Optional[str] = Column(Text, nullable=True)
-    note: Optional[str] = Column(Text, nullable=True)
+    shipping_address: str | None = Column(Text, nullable=True)
+    note: str | None = Column(Text, nullable=True)
     created_at: DateTime = Column(DateTime, default=func.now())
 
     items = relationship("OrderItem", back_populates="order", cascade="all, delete-orphan")

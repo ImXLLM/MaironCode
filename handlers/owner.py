@@ -18,7 +18,12 @@ from aiogram import F, Router
 from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
@@ -278,7 +283,7 @@ async def on_setimage_photo(message: Message, state: FSMContext) -> None:
                 await message.answer(f"⚠️ این عکس قبول نشد: {exc}")
                 await state.clear()
                 return
-            except Exception:  # noqa: BLE001
+            except Exception:
                 log.exception("store_image failed for product %s", product.id)
                 product.image_path = None
             product.image_file_id = file_id
@@ -333,7 +338,7 @@ async def on_image(message: Message, state: FSMContext) -> None:
     except ImageError as exc:
         await message.answer(f"⚠️ این عکس قبول نشد: {exc}\nعکس دیگری بفرست.", reply_markup=_prompt_image()[1])
         return
-    except Exception:  # noqa: BLE001 - خطای شبکه: شناسه‌ی تلگرام ذخیره می‌شود، بک‌آپ بعداً دوباره دانلود می‌کند
+    except Exception:
         log.exception("image download failed; keeping telegram file_id only")
         path = None
 
@@ -613,7 +618,7 @@ async def _confirm(message: Message, state: FSMContext, active: bool) -> None:
     if cover and not image_path:  # برای مسیرهای قدیمی که عکس قبلاً ذخیره نشده
         try:
             image_path = await store_image(message.bot, cover)
-        except Exception:  # noqa: BLE001
+        except Exception:
             log.exception("store_image failed during product creation")
             image_path = None
     try:
@@ -811,7 +816,7 @@ async def on_edit_photo(message: Message, state: FSMContext) -> None:
     except ImageError as exc:
         await message.answer(f"⚠️ این عکس قبول نشد: {exc}")
         return
-    except Exception:  # noqa: BLE001
+    except Exception:
         log.exception("store_image failed in /products")
         path = None
     async with get_session() as s:
@@ -836,7 +841,7 @@ async def cmd_backup(message: Message) -> None:
     await message.answer("⏳ در حال ساخت بک‌آپ...")
     try:
         result = await run_backup_once(message.bot, message.from_user.id)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         await message.answer(f"⚠️ بک‌آپ ناموفق بود: {exc}")
         return
     await message.answer(f"✅ بک‌آپ فرستاده شد ({result['parts']} فایل).")

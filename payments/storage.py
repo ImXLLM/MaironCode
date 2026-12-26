@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import os
 import re
-from typing import Optional
 
 MAX_TELEGRAM_UPLOAD = 50 * 1024 * 1024   # محدودیت آپلود فایل توسط Bot API
 PRESIGN_MAX_SECS = 300
@@ -20,7 +19,7 @@ class StorageError(RuntimeError):
     pass
 
 
-def r2_settings() -> Optional[dict]:
+def r2_settings() -> dict | None:
     keys = {
         "account_id": os.getenv("R2_ACCOUNT_ID", "").strip(),
         "bucket": os.getenv("R2_BUCKET", "").strip(),

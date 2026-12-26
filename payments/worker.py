@@ -15,7 +15,6 @@ from payments.models import Invoice
 from payments.networks import Network, load_networks
 from payments.rpc import RpcClient
 from payments.service import settle_tick
-from payments.usdt import format_micro
 
 log = logging.getLogger("payments")
 

@@ -4,22 +4,22 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import database
 from database import Product
 from handlers import keyboards as kb
 from handlers import purchases, sales, support
 from payments.models import Invoice
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 OWNER = 555001
 BUYER = 777001
 
 
 def _state():
-    from aiogram.fsm.storage.memory import MemoryStorage
     from aiogram.fsm.context import FSMContext
     from aiogram.fsm.storage.base import StorageKey
+    from aiogram.fsm.storage.memory import MemoryStorage
     return FSMContext(storage=MemoryStorage(), key=StorageKey(bot_id=1, chat_id=1, user_id=1))
 
 

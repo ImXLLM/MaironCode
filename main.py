@@ -10,9 +10,9 @@ import os
 from aiogram import Bot, Dispatcher
 from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault
 
+from backup import run_backup_loop
 from config import BOT_TOKEN
 from database import init_db
-from backup import run_backup_loop
 from handlers import buy, chat, menu, owner, purchases, sales, support
 from payments.worker import run_payment_loop
 

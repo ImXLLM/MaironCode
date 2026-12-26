@@ -1,18 +1,17 @@
 """تست‌های پرداخت USDT (BSC، ۱۸ رقم اعشار): منطق خالص + تأیید با هش تراکنش (RPC جعلی)."""
 import pytest
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import database
 from database import init_db
 from payments import service
-from payments.models import ConsumedTransfer, Invoice
+from payments.models import Invoice
 from payments.networks import Network, Token
 from payments.usdt import (
     JITTER_MAX,
     JITTER_MIN,
-    PaymentError,
     TRANSFER_TOPIC0,
+    PaymentError,
     format_micro,
     is_settled,
     jitter_from_random,

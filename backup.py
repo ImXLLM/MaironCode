@@ -53,7 +53,7 @@ async def dump_database(out_file: Path) -> dict:
             tables[table.name] = [{k: _jsonable(v) for k, v in r.items()} for r in rows]
     payload = {
         "format": 2,
-        "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "created_at": dt.datetime.now(dt.UTC).isoformat(),
         "tables": tables,
     }
     out_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
@@ -81,7 +81,7 @@ async def ensure_product_images(bot: Bot) -> list[str]:
                 continue
             try:
                 p.image_path = await catalog.store_image(bot, p.image_file_id, _image_dir())
-            except Exception:  # noqa: BLE001
+            except Exception:
                 log.exception("image download failed for product %s", p.id)
                 failed.append(p.name)
         await s.commit()
@@ -132,7 +132,7 @@ def split_file(path: Path, part_bytes: int = PART_BYTES) -> list[Path]:
 
 
 async def run_backup_once(bot: Bot, owner_id: int) -> dict:
-    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M")
+    stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%d-%H%M")
     tmp = Path(tempfile.mkdtemp(prefix="backup_"))
     try:
         image_failed = await ensure_product_images(bot)
@@ -166,12 +166,12 @@ async def run_backup_loop(bot: Bot, owner_id: int | None, interval: int | None =
             await run_backup_once(bot, owner_id)
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 - حلقه نباید بمیرد
+        except Exception as exc:
             log.exception("backup failed")
             try:
                 await bot.send_message(owner_id, f"⚠️ بک‌آپ ناموفق بود: {exc}")
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception:
+                log.exception("could not notify owner about backup failure")
         await asyncio.sleep(every)
 
 
