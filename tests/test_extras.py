@@ -153,6 +153,40 @@ async def test_sales_report_owner_only(sales_db, owner_env):
     m = _msg(kb.BTN_SALES, user_id=OWNER)
     await sales.sales_report(m, _state())
     text = m.answer.await_args.args[0]
-    assert "فروش موفق: 2" in text
-    assert "تحویل‌نشده" in text and "1" in text
+    assert "همه‌ی زمان: 2 فروش" in text
+    assert "تحویل‌نشده: 1" in text and "شماره فاکتور:" in text
     assert "1.499000" in text  # 0.999 + 0.5 USDT
+
+
+@pytest.mark.asyncio
+async def test_sales_report_rules(sales_db, owner_env):
+    from handlers import sales as sales_mod
+
+    async with database.async_session() as s:
+        p = (await s.execute(select(Product).limit(1))).scalars().one()
+        now = int(time.time())
+        s.add(Invoice(user_id=BUYER, product_id=p.id, network="bsc", token="USDT",
+                      deposit_address="0x" + "1" * 40, expected_micro=100_000, status="EXPIRED",
+                      created_at=now, expires_at=now + 60))
+        s.add(Invoice(user_id=BUYER, product_id=p.id, network="bsc", token="USDT",
+                      deposit_address="0x" + "1" * 40, expected_micro=200_000, status="PAID",
+                      created_at=now - 10 * 86_400, expires_at=now, delivered_at=now))  # قدیمی‌تر از ۷ روز
+        await s.commit()
+
+    text = await sales_mod.build_sales_report(now=now)
+    assert "همه‌ی زمان: 3 فروش، درآمد 1.699000 USDT" in text
+    assert "۷ روز گذشته: 2 فروش" in text
+    assert "۲۴ ساعت گذشته: 2 فروش" in text
+    assert "منقضی‌شده (پرداخت نشده): 1" in text
+    assert "پرفروش‌ترین محصول‌ها" in text and "دژبان: 3 فروش" in text
+    assert "میانگین هر فروش: 0.566333 USDT" in text
+    assert len(text) <= 4000
+
+
+@pytest.mark.asyncio
+async def test_sales_report_empty_db(db, owner_env):
+    from handlers import sales as sales_mod
+
+    text = await sales_mod.build_sales_report()
+    assert "هنوز فروشی ثبت نشده است." in text
+    assert "همه‌ی زمان: 0 فروش" in text
