@@ -53,8 +53,8 @@ class FakeRpc:
 
 
 def _inv(**kw):
-    base = dict(id=1, user_id=BUYER, network="bsc", token="USDT", deposit_address=DEP,
-                expected_micro=EXPECTED, created_at=NOW - 100, expires_at=NOW + 1800, status="PENDING")
+    base = {"id": 1, "user_id": BUYER, "network": "bsc", "token": "USDT", "deposit_address": DEP,
+            "expected_micro": EXPECTED, "created_at": NOW - 100, "expires_at": NOW + 1800, "status": "PENDING"}
     base.update(kw)
     return SimpleNamespace(**base)
 
