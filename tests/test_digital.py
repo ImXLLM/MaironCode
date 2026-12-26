@@ -292,3 +292,59 @@ async def test_end_to_end_purchase_to_delivery(db, tmp_path, monkeypatch):
     async with db() as s:
         row = await s.get(Invoice, inv.id)
         assert row.status == "PAID" and row.delivered_at is not None
+
+
+# ---------- فرمان مالک /addproduct ----------
+
+from handlers import owner as owner_mod  # noqa: E402
+
+
+def _doc_message(user_id: int, caption: str, size: int = 1024):
+    msg = MagicMock()
+    msg.from_user.id = user_id
+    msg.caption = caption
+    msg.document.file_name = "product.zip"
+    msg.document.file_size = size
+
+    async def fake_download(doc, destination):
+        destination.write_bytes(b"z" * size)
+        return destination
+
+    msg.bot.download = AsyncMock(side_effect=fake_download)
+    msg.answer = AsyncMock()
+    return msg
+
+
+async def test_owner_can_add_product_from_bot(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", "777")
+    monkeypatch.setattr("payments.catalog.DEFAULT_STORAGE_DIR", str(tmp_path / "store"))
+    msg = _doc_message(777, "/addproduct قالب داشبورد | 25 | 1.0.0 | قالب کامل | استفاده شخصی")
+    await owner_mod.cmd_addproduct(msg)
+    async with db() as s:
+        p = (await s.execute(select(Product))).scalars().one()
+    assert p.name == "قالب داشبورد" and p.price_usdt_micro == 25_000_000
+    assert p.version == "1.0.0" and p.license_text == "استفاده شخصی"
+    assert "شناسه" in msg.answer.await_args.args[0]
+
+
+async def test_non_owner_is_rejected(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", "777")
+    msg = _doc_message(123, "/addproduct x | 5")
+    await owner_mod.cmd_addproduct(msg)
+    assert "فقط برای مالک" in msg.answer.await_args.args[0]
+    async with db() as s:
+        assert (await s.execute(select(Product))).scalars().all() == []
+
+
+async def test_owner_disabled_when_env_missing(db, monkeypatch):
+    monkeypatch.delenv("OWNER_TELEGRAM_ID", raising=False)
+    msg = _doc_message(777, "/addproduct x | 5")
+    await owner_mod.cmd_addproduct(msg)
+    assert "فقط برای مالک" in msg.answer.await_args.args[0]
+
+
+async def test_bad_caption_gets_usage(db, monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", "777")
+    msg = _doc_message(777, "/addproduct فقط نام")
+    await owner_mod.cmd_addproduct(msg)
+    assert "فرمت" in msg.answer.await_args.args[0]
