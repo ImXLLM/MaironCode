@@ -27,6 +27,7 @@ class Invoice(Base):
     expires_at = Column(BigInteger, nullable=False)
     # ---- تحویل فایل بعد از PAID ----
     delivered_at = Column(BigInteger, nullable=True)
+    delivery_claimed_at = Column(BigInteger, nullable=True)  # صف تحویل: قبل از ارسال ثبت می‌شود
     delivery_attempts = Column(Integer, nullable=False, default=0, server_default="0")
     delivery_error = Column(Text, nullable=True)
 

@@ -50,35 +50,118 @@ async def _send_product(bot: Bot, user_id: int, product: Product) -> None:
     raise DeliveryError("فایل محصول برای تحویل در دسترس نیست")
 
 
-async def deliver_paid(bot: Bot, now: int | None = None) -> int:
-    """فاکتورهای PAID که هنوز تحویل داده نشده‌اند را تحویل می‌دهد. تعداد موفق را برمی‌گرداند."""
-    now = int(time.time()) if now is None else now
-    delivered = 0
+CLAIM_STALE_SECS = 600  # اگر ارسال بیش از این مدت ادعا شده و تمام نشده، احتمالاً کرش شده است
+
+
+async def _due_ids() -> list[int]:
+    """فاکتورهای PAID که هنوز تحویل نشده و ادعا نشده‌اند (فقط شناسه، بدون قفل)."""
+    async with get_session() as s:
+        return list((await s.execute(
+            select(Invoice.id).where(
+                Invoice.status == "PAID",
+                Invoice.delivered_at.is_(None),
+                Invoice.delivery_claimed_at.is_(None),
+                Invoice.delivery_attempts < MAX_DELIVERY_ATTEMPTS,
+            ).order_by(Invoice.id)
+        )).scalars().all())
+
+
+async def _claim(inv_id: int, now: int) -> bool:
+    """یک فاکتور را درست قبل از ارسالش ادعا و commit می‌کند.
+
+    ادعای هر فاکتور جدا انجام می‌شود، پس یک فاکتور منتظر، ادعای نامشخص ندارد.
+    اگر فرآیند وسط ارسال کرش کند، فقط همان یک فاکتور نامشخص می‌ماند.
+    """
+    async with get_session() as s:
+        inv = await s.get(Invoice, inv_id)
+        if (inv is None or inv.status != "PAID" or inv.delivered_at is not None
+                or inv.delivery_claimed_at is not None
+                or (inv.delivery_attempts or 0) >= MAX_DELIVERY_ATTEMPTS):
+            return False
+        inv.delivery_claimed_at = now
+        inv.delivery_attempts = (inv.delivery_attempts or 0) + 1
+        return True
+
+
+async def _quarantine_stale(bot: Bot, now: int) -> int:
+    """ادعاهای قدیمی که تمام نشده‌اند: دوباره فرستاده نمی‌شوند (ممکن است فایل قبلاً رسیده باشد).
+
+    خریدار همیشه می‌تواند از «خریدهای من» فایل را بگیرد؛ مالک هم یک‌بار خبردار می‌شود.
+    """
     async with get_session() as s:
         rows = (await s.execute(
             select(Invoice).where(
                 Invoice.status == "PAID",
                 Invoice.delivered_at.is_(None),
+                Invoice.delivery_claimed_at.is_not(None),
+                Invoice.delivery_claimed_at < now - CLAIM_STALE_SECS,
                 Invoice.delivery_attempts < MAX_DELIVERY_ATTEMPTS,
             )
         )).scalars().all()
+        stuck = []
         for inv in rows:
+            inv.delivery_attempts = MAX_DELIVERY_ATTEMPTS  # دیگر خودکار تلاش نمی‌شود
+            inv.delivery_error = "نامشخص: ارسال شاید انجام شده؛ بررسی دستی"
             product = await s.get(Product, inv.product_id) if inv.product_id else None
-            inv.delivery_attempts = (inv.delivery_attempts or 0) + 1
+            stuck.append((inv.id, inv.user_id, product))
+    for inv_id, user_id, product in stuck:
+        await _alert_owner_stuck(bot, inv_id, user_id, product)
+    return len(stuck)
+
+
+async def deliver_paid(bot: Bot, now: int | None = None) -> int:
+    """فاکتورهای PAID را تحویل می‌دهد. هر تحویل موفق بلافاصله ثبت می‌شود.
+
+    ترتیب: ادعا (commit) → ارسال → ثبت موفقیت (commit) برای هر فاکتور.
+    بنابراین کرش وسط کار حداکثر یک فایل را «نامشخص» می‌گذارد و هیچ فایلی دوبار خودکار فرستاده نمی‌شود.
+    تعداد موفق را برمی‌گرداند.
+    """
+    now = int(time.time()) if now is None else now
+    await _quarantine_stale(bot, now)
+    delivered = 0
+    for inv_id in await _due_ids():
+        if not await _claim(inv_id, now):
+            continue
+        async with get_session() as s:
+            inv = await s.get(Invoice, inv_id)
+            product = await s.get(Product, inv.product_id) if inv.product_id else None
             try:
                 if product is None:
                     raise DeliveryError("محصول این صورتحساب پیدا نشد")
                 await _send_product(bot, inv.user_id, product)
-                inv.delivered_at = now
-                inv.delivery_error = None
-                delivered += 1
             except Exception as exc:  # noqa: BLE001 - خطا ثبت می‌شود و در تیک بعدی دوباره تلاش می‌شود
+                inv.delivery_claimed_at = None
                 inv.delivery_error = str(exc)[:500]
                 log.warning("delivery failed for invoice %s: %s", inv.id, exc)
                 if inv.delivery_attempts == MAX_DELIVERY_ATTEMPTS:
                     # آخرین تلاش شکست خورد: خریدار پول داده و فایل نگرفته. مالک باید خبردار شود.
                     await _alert_owner_undelivered(bot, inv, product, exc)
+                continue
+            inv.delivered_at = now
+            inv.delivery_error = None
+            inv.delivery_claimed_at = None
+            delivered += 1
     return delivered
+
+
+async def _alert_owner_stuck(bot: Bot, inv_id: int, user_id: int, product: Product | None) -> None:
+    oid = owner_id()
+    if oid is None:
+        log.error("invoice %s stuck in delivery and OWNER_TELEGRAM_ID is not set", inv_id)
+        return
+    name = product.name if product else "محصول حذف‌شده"
+    text = (
+        "⚠️ ارسال فایل نامشخص ماند\n"
+        f"فاکتور #{inv_id} · {name}\n"
+        f"آیدی خریدار: {user_id}\n\n"
+        "ارسال شروع شده ولی تأیید نشده (احتمالاً ربات وسط کار ری‌استارت شده). "
+        "برای جلوگیری از فرستادن دوباره، خودکار تلاش نمی‌شود. "
+        "اگر خریدار فایل را نگرفته، او می‌تواند از «📥 خریدهای من» دریافت کند."
+    )
+    try:
+        await bot.send_message(oid, text)
+    except Exception:
+        log.exception("could not alert owner about stuck invoice %s", inv_id)
 
 
 async def _alert_owner_undelivered(bot: Bot, inv: Invoice, product: Product | None, exc: Exception) -> None:
