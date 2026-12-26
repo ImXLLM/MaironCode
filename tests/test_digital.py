@@ -348,3 +348,23 @@ async def test_bad_caption_gets_usage(db, monkeypatch):
     msg = _doc_message(777, "/addproduct فقط نام")
     await owner_mod.cmd_addproduct(msg)
     assert "فرمت" in msg.answer.await_args.args[0]
+
+
+async def test_scan_never_requests_beyond_tip(db, monkeypatch):
+    from payments import service as svc
+    requested = []
+
+    class TipRpc:
+        async def chain_id(self):
+            return 56
+
+        async def block_number(self):
+            return 500
+
+        async def get_transfer_logs(self, lo, hi, token, to_address):
+            requested.append((lo, hi))
+            return []
+
+    await svc.scan_once(BSC, TipRpc(), now=0)
+    assert requested, "scan should request at least one range"
+    assert max(hi for _, hi in requested) <= 499

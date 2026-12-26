@@ -160,10 +160,13 @@ async def scan_once(
         state = await s.get(ScanState, net.chain_id)
         start = state.last_block + 1 if state else max(tip - net.confirmations, 0)
 
+    # یک بلاک عقب‌تر از tip اسکن می‌کنیم: نودهای RPC ممکن است head متفاوتی داشته باشند
+    # و بازه تا tip را رد کنند. تأیید پرداخت هم با این تغییر فقط یک بلاک دیرتر می‌شود.
+    scan_to = max(tip - 1, 0)
     new_logs = 0
-    if start <= tip:
-        for lo in range(start, tip + 1, LOG_CHUNK_BLOCKS):
-            hi = min(lo + LOG_CHUNK_BLOCKS - 1, tip)
+    if start <= scan_to:
+        for lo in range(start, scan_to + 1, LOG_CHUNK_BLOCKS):
+            hi = min(lo + LOG_CHUNK_BLOCKS - 1, scan_to)
             for token in net.tokens:
                 logs = await rpc.get_transfer_logs(lo, hi, token.address, deposit)
                 new_logs += await _apply_logs(logs, net, token, deposit)

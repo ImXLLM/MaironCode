@@ -208,7 +208,7 @@ async def test_scan_state_is_kept_per_chain(db):
     rpc = FakeRpc(tip=100)
     await service.scan_once(BSC, rpc, now=1000)
     async with db() as s:
-        assert (await s.get(ScanState, 56)).last_block == 100
+        assert (await s.get(ScanState, 56)).last_block == 99  # tip-1: RPC head safety
     rpc.tip = 105
     r = await service.scan_once(BSC, rpc, now=1000)
     assert r["tip"] == 105
