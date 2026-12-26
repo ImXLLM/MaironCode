@@ -1,6 +1,7 @@
 """ثبت محصول دیجیتال (فایل زیپ + قیمت USDT). فقط توسط مالک فروشگاه اجرا می‌شود."""
 from __future__ import annotations
 
+import asyncio
 import os
 import shutil
 import uuid
@@ -37,6 +38,7 @@ IMAGE_MIN_SIDE = 320
 IMAGE_MAX_SIDE = 1280
 IMAGE_MAX_ASPECT = 2.0
 IMAGE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024   # سقف دانلود عکس از تلگرام برای بات
+IMAGE_MAX_PIXELS = 30_000_000               # سقف مساحت عکس (پیکسل)
 IMAGE_SIZE_HINT = "افقی ۱۶:۹ مثل ۱۲۸۰×۷۲۰ بهترین نمایش را دارد؛ حداقل ۳۲۰ پیکسل، حداکثر ۱۰ مگابایت."
 
 
@@ -47,10 +49,15 @@ class ImageError(PaymentError):
 def normalize_image(src: Path, dest: Path) -> Path:
     """عکس ورودی را به فرم استاندارد JPEG تبدیل می‌کند."""
     from PIL import Image, ImageOps, UnidentifiedImageError
+    from PIL.Image import DecompressionBombError
 
+    # سقف صریح پیکسل: حدود ۳۰ مگاپیکسل برای یک عکس فروشگاه کافی است و از عکس‌های بمب جلوگیری می‌کند
+    Image.MAX_IMAGE_PIXELS = IMAGE_MAX_PIXELS
     try:
         with Image.open(src) as raw:
             im = ImageOps.exif_transpose(raw).convert("RGB")
+    except DecompressionBombError as exc:
+        raise ImageError("ابعاد عکس خیلی بزرگ است. عکسی با حداکثر ۶۰۰۰×۵۰۰۰ پیکسل بفرستید.") from exc
     except (UnidentifiedImageError, OSError) as exc:
         raise ImageError("فایل عکس خراب است یا فرمت آن پشتیبانی نمی‌شود. عکس JPG یا PNG بفرستید.") from exc
 
@@ -130,7 +137,7 @@ async def add_digital_product(
             raise PaymentError(
                 "فایل بزرگ‌تر از ۵۰ مگابایت است؛ برای ارسال باید Cloudflare R2 تنظیم شود"
             )
-        storage.upload_file(str(src), key)
+        await asyncio.to_thread(storage.upload_file, str(src), key)  # آپلود بزرگ روی thread، نه روی event loop
         r2_key = key
 
     dest_dir = Path(storage_dir)

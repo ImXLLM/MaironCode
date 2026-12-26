@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 MAX_FILE_BYTES = 20 * 1024 * 1024  # سقف دانلود بات تلگرام
+MAX_DESCRIPTION = 3500  # کارت محصول باید در یک پیام جا شود (تلگرام حداکثر ۴۰۹۶ کاراکتر)
 
 
 LICENSES = {"personal": "استفاده شخصی", "commercial": "استفاده تجاری"}

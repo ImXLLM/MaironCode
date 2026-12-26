@@ -20,6 +20,29 @@ except Exception:  # noqa: BLE001 - بدون کلید یا تنظیم بد، ب�
     client = None
 
 MAX_HISTORY = 20  # تعداد پیام‌های کاربر و دستیار که نگه داشته می‌شوند (به‌علاوه‌ی پرامپت سیستمی)
+MIN_SECONDS_BETWEEN = 5  # حداقل فاصله‌ی بین دو پیام AI برای یک کاربر
+MAX_CALLS_PER_DAY = 100  # سقف پیام AI روزانه برای یک کاربر (هزینه‌ی مدل روی کلید مالک است)
+
+_last_call: dict[int, float] = {}
+_day_calls: dict[int, tuple[int, int]] = {}  # user_id -> (روز، تعداد)
+
+
+def _allow_call(user_id: int, now: float | None = None) -> str | None:
+    """اگر مجاز است None، وگرنه متن دلیل رد را برمی‌گرداند. قبل از هر فراخوانی مدل بررسی می‌شود."""
+    import time
+
+    now = time.time() if now is None else now
+    if now - _last_call.get(user_id, 0.0) < MIN_SECONDS_BETWEEN:
+        return "⏳ لطفاً چند ثانیه صبر کنید و دوباره بپرسید."
+    day = int(now // 86400)
+    day_seen, count = _day_calls.get(user_id, (day, 0))
+    if day_seen != day:
+        count = 0
+    if count >= MAX_CALLS_PER_DAY:
+        return "امروز به سقف پرسش‌های هوش مصنوعی رسیده‌اید. فردا دوباره امتحان کنید."
+    _last_call[user_id] = now
+    _day_calls[user_id] = (day, count + 1)
+    return None
 
 _history: dict[int, list[dict[str, str]]] = {}
 
@@ -49,6 +72,11 @@ async def cmd_clear(message: Message) -> None:
 async def chat_handler(message: Message, state: FSMContext) -> None:
     if not OPENAI_API_KEY or client is None:
         await message.answer("⚠️ سرویس هوش مصنوعی فعال نیست.")
+        return
+
+    reason = _allow_call(message.from_user.id)
+    if reason:
+        await message.answer(reason)
         return
 
     history = _get_history(message.from_user.id)

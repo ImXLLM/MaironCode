@@ -6,7 +6,7 @@
 
 اجرا:
     python mcp_server.py                 # transport = stdio (برای Claude Desktop / Cursor)
-    MCP_TRANSPORT=streamable-http python mcp_server.py   # HTTP روی 0.0.0.0:$PORT (یا 8001)
+    MCP_TRANSPORT=streamable-http python mcp_server.py   # HTTP روی MCP_HOST:$PORT (پیش‌فرض 127.0.0.1:8001)
 """
 from __future__ import annotations
 
@@ -26,7 +26,8 @@ mcp = FastMCP(
         "list_products یا search_products محصولات را پیدا کن و با get_product "
         "جزئیات یک محصول را بگیر. این ابزارها فقط خواندنی‌اند."
     ),
-    host="0.0.0.0",
+    # پیش‌فرض فقط localhost؛ MCP بدون احراز هویت نباید روی همه‌ی اینترفیس‌ها باز شود
+    host=os.getenv("MCP_HOST", "127.0.0.1"),
     port=int(os.getenv("PORT", "8001")),
 )
 

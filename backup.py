@@ -131,6 +131,28 @@ def split_file(path: Path, part_bytes: int = PART_BYTES) -> list[Path]:
     return parts
 
 
+def backup_key() -> bytes | None:
+    """کلید رمزنگاری بک‌آپ (Fernet) از BACKUP_ENCRYPTION_KEY. بدون کلید، بک‌آپ هرگز ارسال نمی‌شود."""
+    raw = os.getenv("BACKUP_ENCRYPTION_KEY", "").strip()
+    return raw.encode() if raw else None
+
+
+def encrypt_file(src: Path, dst: Path, key: bytes) -> Path:
+    """فایل را با Fernet (AES-128-CBC + HMAC-SHA256) رمز می‌کند. کلید فقط روی سرور و نزد مالک است."""
+    from cryptography.fernet import Fernet
+
+    dst.write_bytes(Fernet(key).encrypt(src.read_bytes()))
+    return dst
+
+
+def decrypt_file(src: Path, dst: Path, key: bytes) -> Path:
+    """برای بازیابی: فایل رمزشده (بعد از cat همه‌ی تکه‌ها) را با همان کلید باز می‌کند."""
+    from cryptography.fernet import Fernet
+
+    dst.write_bytes(Fernet(key).decrypt(src.read_bytes()))
+    return dst
+
+
 async def run_backup_once(bot: Bot, owner_id: int) -> dict:
     stamp = dt.datetime.now(dt.UTC).strftime("%Y%m%d-%H%M")
     tmp = Path(tempfile.mkdtemp(prefix="backup_"))
@@ -138,8 +160,25 @@ async def run_backup_once(bot: Bot, owner_id: int) -> dict:
         image_failed = await ensure_product_images(bot)
         counts = await dump_database(tmp / "db.json")
         archive = tmp / f"shop-backup-{stamp}.tar.gz"
-        missing = build_archive(tmp / "db.json", archive) + [f"{n} (عکس دانلود نشد)" for n in image_failed]
-        parts = split_file(archive)
+        # کارهای سنگین روی دیسک (فشرده‌سازی و تکه‌کردن) خارج از event loop اجرا می‌شوند
+        missing = await asyncio.to_thread(build_archive, tmp / "db.json", archive)
+        missing += [f"{n} (عکس دانلود نشد)" for n in image_failed]
+
+        key = backup_key()
+        if key is None:
+            await bot.send_message(
+                owner_id,
+                "⚠️ بک‌آپ ارسال نشد: BACKUP_ENCRYPTION_KEY تنظیم نشده.\n"
+                "بک‌آپ بدون رمز فرستاده نمی‌شود، چون شامل همه‌ی خریداران و فایل‌های محصول است. "
+                "کلید را در Railway تنظیم کنید (راهنما: DEPLOY.md).",
+            )
+            log.error("backup skipped: BACKUP_ENCRYPTION_KEY is not set")
+            return {"parts": 0, "counts": counts, "missing": missing, "sent": False}
+
+        encrypted = tmp / f"{archive.name}.enc"
+        await asyncio.to_thread(encrypt_file, archive, encrypted, key)
+        archive = encrypted
+        parts = await asyncio.to_thread(split_file, archive)
         for i, part in enumerate(parts, 1):
             caption = f"💾 بک‌آپ کامل {stamp} (UTC)"
             if len(parts) > 1:
@@ -150,7 +189,7 @@ async def run_backup_once(bot: Bot, owner_id: int) -> dict:
                     caption += f"\n⚠️ مشکل: {', '.join(missing)[:500]}"
             await bot.send_document(chat_id=owner_id, document=FSInputFile(part), caption=caption[:1024])
         log.info("backup sent: %s (%d part(s))", archive.name, len(parts))
-        return {"parts": len(parts), "counts": counts, "missing": missing}
+        return {"parts": len(parts), "counts": counts, "missing": missing, "sent": True}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -258,7 +297,13 @@ async def _fix_sequences(session) -> None:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "restore":
+    if len(sys.argv) == 4 and sys.argv[1] == "decrypt":
+        key = backup_key()
+        if key is None:
+            sys.exit("BACKUP_ENCRYPTION_KEY تنظیم نشده است")
+        decrypt_file(Path(sys.argv[2]), Path(sys.argv[3]), key)
+        print("رمزگشایی شد:", sys.argv[3])
+    elif len(sys.argv) == 3 and sys.argv[1] == "restore":
         from database import init_db
 
         async def _main():
@@ -268,4 +313,5 @@ if __name__ == "__main__":
 
         asyncio.run(_main())
     else:
-        print("استفاده: python backup.py restore <archive.tar.gz>")
+        print("استفاده: python backup.py decrypt <archive.tar.gz.enc> <archive.tar.gz>  (کلید: BACKUP_ENCRYPTION_KEY)")
+        print("         python backup.py restore <archive.tar.gz>")

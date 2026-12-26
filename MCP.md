@@ -32,7 +32,7 @@ python mcp_server.py
 
 **۲. HTTP (برای دیپلوی روی Railway یا اتصال از راه دور):**
 ```bash
-MCP_TRANSPORT=streamable-http PORT=8001 python mcp_server.py
+MCP_TRANSPORT=streamable-http MCP_HOST=127.0.0.1 PORT=8001 python mcp_server.py  # MCP احراز هویت ندارد؛ فقط localhost یا پشت پروکسی با احراز هویت
 # آدرس: http://<host>:8001/mcp
 ```
 

@@ -6,9 +6,10 @@
 """
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import AsyncIterator, Optional
 
+from snippet_01_config import DATABASE_URL
 from sqlalchemy import (
     Boolean,
     Column,
@@ -28,8 +29,6 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase, relationship
 
-from snippet_01_config import DATABASE_URL
-
 
 class Base(DeclarativeBase):
     pass
@@ -41,7 +40,7 @@ class Category(Base):
 
     id: int = Column(Integer, primary_key=True, autoincrement=True)
     name: str = Column(String(100), nullable=False, unique=True)
-    description: Optional[str] = Column(Text, nullable=True)
+    description: str | None = Column(Text, nullable=True)
 
     products = relationship("Product", back_populates="category")
 
@@ -52,11 +51,11 @@ class Product(Base):
 
     id: int = Column(Integer, primary_key=True, autoincrement=True)
     name: str = Column(String(200), nullable=False, index=True)
-    description: Optional[str] = Column(Text, nullable=True)
+    description: str | None = Column(Text, nullable=True)
     price: float = Column(Float, nullable=False)
     currency: str = Column(String(10), default="EUR")
     stock: int = Column(Integer, default=0)
-    category_id: Optional[int] = Column(ForeignKey("categories.id"), nullable=True)
+    category_id: int | None = Column(ForeignKey("categories.id"), nullable=True)
     active: bool = Column(Boolean, default=True)
     created_at: DateTime = Column(DateTime, default=func.now())
 
@@ -71,8 +70,8 @@ class Order(Base):
     user_id: int = Column(Integer, index=True, nullable=False)
     status: str = Column(String(30), default="pending")
     total_price: float = Column(Float, nullable=False, default=0.0)
-    shipping_address: Optional[str] = Column(Text, nullable=True)
-    note: Optional[str] = Column(Text, nullable=True)
+    shipping_address: str | None = Column(Text, nullable=True)
+    note: str | None = Column(Text, nullable=True)
     created_at: DateTime = Column(DateTime, default=func.now())
 
     items = relationship("OrderItem", back_populates="order")

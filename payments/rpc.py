@@ -1,4 +1,4 @@
-"""کلاینت JSON-RPC نازک برای Base (فقط متدهای لازم)."""
+"""کلاینت JSON-RPC نازک برای BSC (فقط متدهای لازم)."""
 from __future__ import annotations
 
 from typing import Any

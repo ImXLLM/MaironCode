@@ -66,7 +66,7 @@ def buy_keyboard(product_id: int) -> InlineKeyboardMarkup:
 
 async def send_product_card(message: Message, product: Product, category_name: str | None) -> None:
     """کارت محصول با عکس و دکمه‌ی خرید. آلبوم عکس دکمه نمی‌گیرد، پس دکمه پیام جدا می‌شود."""
-    text = format_card(product_fields(product, category_name))
+    text = format_card(product_fields(product, category_name))[:4000]  # سقف پیام تلگرام
     sources = await _gallery_sources(product)
     kb = buy_keyboard(product.id)
     if not sources:
@@ -113,9 +113,13 @@ async def find_digital(query: str) -> list[tuple[Product, str | None]]:
     q = query.strip()
     if not q:
         return []
-    pattern = f"%{q}%"
+    # % و _ و \ خود کاربر باید لفظی جستجو شوند، نه wildcard
+    escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    pattern = f"%{escaped}%"
     return await _digital_rows(or_(
-        Product.name.ilike(pattern), Product.description.ilike(pattern), Product.tags.ilike(pattern),
+        Product.name.ilike(pattern, escape="\\"),
+        Product.description.ilike(pattern, escape="\\"),
+        Product.tags.ilike(pattern, escape="\\"),
     ))
 
 

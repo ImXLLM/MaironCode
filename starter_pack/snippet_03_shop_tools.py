@@ -5,16 +5,12 @@
 """
 from __future__ import annotations
 
-from typing import Any, Optional
-
-from sqlalchemy import select
-
 from snippet_02_database import (
     Order,
     OrderItem,
     Product,
-    get_session,
 )
+from sqlalchemy import select
 
 
 def tool_schema(name: str, description: str, properties: dict, required: list) -> dict:
@@ -107,7 +103,7 @@ async def get_product(session, product_id: int) -> str:
 
 
 async def place_order(
-    session, items: list[dict], user_id: int, address: Optional[str] = None
+    session, items: list[dict], user_id: int, address: str | None = None
 ) -> str:
     """ثبت سفارش و محاسبه قیمت کل."""
     total = 0.0
@@ -149,7 +145,7 @@ async def place_order(
             )
             product.stock -= qty
     return (
-        f"🧾 سفارش ثبت شد!\n" + "\n".join(lines) + f"\n💰 کل: {total:.2f}"
+        "🧾 سفارش ثبت شد!\n" + "\n".join(lines) + f"\n💰 کل: {total:.2f}"
     )
 
 

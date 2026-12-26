@@ -514,10 +514,13 @@ from pathlib import Path
 
 import backup as backup_mod
 
+BACKUP_KEY = "p0MwkJbGzpT4bUzv7l_e1vzZ2l4q0dQvLG1_xq1mS6k="  # کلید Fernet فقط برای تست
+
 
 async def test_backup_roundtrip_restores_everything(db, tmp_path, monkeypatch):
     # محصول + فایل واقعی + صورتحساب پرداخت‌شده + تراکنش مصرف‌شده + وضعیت اسکن
     monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    monkeypatch.setenv("BACKUP_ENCRYPTION_KEY", BACKUP_KEY)
     store = tmp_path / "store"
     monkeypatch.setattr(backup_mod.catalog, "DEFAULT_STORAGE_DIR", str(store))
     p = await add_digital_product("قالب بک‌آپ", "25", _zip(tmp_path), version="3.0",
@@ -536,7 +539,7 @@ async def test_backup_roundtrip_restores_everything(db, tmp_path, monkeypatch):
     result = await backup_mod.run_backup_once(bot, OWNER)
     assert result["parts"] == 1 and result["missing"] == []
     doc = bot.send_document.await_args.kwargs["document"]
-    assert str(doc.path).endswith(".tar.gz") and "shop-backup-" in str(doc.path)
+    assert str(doc.path).endswith(".tar.gz.enc") and "shop-backup-" in str(doc.path)
 
     # فایل temp آرشیو بعد از ارسال پاک می‌شود؛ همان محتوا را از دیتابیس اصلی می‌سازیم
     tmp_db = tmp_path / "db.json"
@@ -578,6 +581,7 @@ async def test_restore_refuses_non_empty_database(db, tmp_path, monkeypatch):
 
 async def test_backup_failure_is_reported_to_owner(db, monkeypatch):
     monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    monkeypatch.setenv("BACKUP_ENCRYPTION_KEY", BACKUP_KEY)
     bot = MagicMock()
     bot.send_document = AsyncMock(side_effect=RuntimeError("boom"))
     bot.send_message = AsyncMock()
@@ -744,9 +748,11 @@ async def test_full_backup_includes_zips_and_images_and_restores_them(db, tmp_pa
     kept = {}
 
     async def keep(chat_id, document, caption):
-        kept["path"] = tmp_path / "sent.tar.gz"
-        kept["path"].write_bytes(Path(document.path).read_bytes())
+        enc = tmp_path / "sent.tar.gz.enc"
+        enc.write_bytes(Path(document.path).read_bytes())
+        kept["path"] = backup_mod.decrypt_file(enc, tmp_path / "sent.tar.gz", BACKUP_KEY.encode())
 
+    monkeypatch.setenv("BACKUP_ENCRYPTION_KEY", BACKUP_KEY)
     bot.send_document = AsyncMock(side_effect=keep)
     result = await backup_mod.run_backup_once(bot, OWNER)
     assert result["missing"] == []
@@ -775,6 +781,7 @@ async def test_full_backup_includes_zips_and_images_and_restores_them(db, tmp_pa
 
 async def test_image_download_failure_is_reported_in_backup(db, tmp_path, monkeypatch):
     monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    monkeypatch.setenv("BACKUP_ENCRYPTION_KEY", BACKUP_KEY)
     monkeypatch.setenv("IMAGE_STORAGE_DIR", str(tmp_path / "img"))
     monkeypatch.setattr(backup_mod.catalog, "DEFAULT_STORAGE_DIR", str(tmp_path / "s"))
     p = await add_digital_product("عکس خراب", "9", _zip(tmp_path), storage_dir=str(tmp_path / "s"))
@@ -877,3 +884,30 @@ async def test_bot_rejects_malformed_hash_and_keeps_waiting(db, monkeypatch):
     await buy_mod.on_tx_hash(m, st)
     assert "هش نامعتبر" in m.answer.await_args.args[0]
     assert await st.get_state() == buy_mod.PayHash.waiting.state
+
+
+async def test_backup_without_key_is_never_sent(db, tmp_path, monkeypatch):
+    """بدون کلید رمزنگاری، بک‌آپ کامل (خریداران و فایل‌ها) هرگز ارسال نمی‌شود."""
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    monkeypatch.delenv("BACKUP_ENCRYPTION_KEY", raising=False)
+    bot = MagicMock()
+    bot.send_document = AsyncMock()
+    bot.send_message = AsyncMock()
+    result = await backup_mod.run_backup_once(bot, OWNER)
+    bot.send_document.assert_not_awaited()
+    assert result["sent"] is False
+    assert "BACKUP_ENCRYPTION_KEY" in bot.send_message.await_args.args[1]
+
+
+def test_encrypt_decrypt_roundtrip_and_wrong_key(tmp_path):
+    from cryptography.fernet import Fernet, InvalidToken
+
+    src = tmp_path / "a.tar.gz"
+    src.write_bytes(b"secret-backup-bytes" * 100)
+    key = Fernet.generate_key()
+    enc = backup_mod.encrypt_file(src, tmp_path / "a.enc", key)
+    assert enc.read_bytes() != src.read_bytes() and b"secret-backup" not in enc.read_bytes()
+    out = backup_mod.decrypt_file(enc, tmp_path / "a.out", key)
+    assert out.read_bytes() == src.read_bytes()
+    with pytest.raises(InvalidToken):
+        backup_mod.decrypt_file(enc, tmp_path / "b.out", Fernet.generate_key())

@@ -8,13 +8,14 @@
 """
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from database import get_session
 from payments.models import ConsumedTransfer, Invoice
@@ -29,7 +30,9 @@ from payments.usdt import (
     raw_to_micro,
 )
 
+log = logging.getLogger("payments.service")
 INVOICE_TTL_SECS = 1800       # ۳۰ دقیقه
+MAX_OPEN_INVOICES_PER_USER = 3  # سقف فاکتور PENDING برای هر کاربر؛ جلوی تمام شدن فضای مبلغ‌ها را می‌گیرد
 CLOCK_SKEW_SECS = 60          # تحمل اختلاف ساعت بین بلاک و سرور
 TX_HASH_RE = re.compile(r"^0x[0-9a-fA-F]{64}$")
 
@@ -54,6 +57,14 @@ async def create_invoice(
     now = _now() if now is None else now
 
     async with get_session() as s:
+        open_mine = (await s.execute(
+            select(func.count(Invoice.id)).where(
+                Invoice.user_id == user_id, Invoice.status == "PENDING"))).scalar_one()
+        if open_mine >= MAX_OPEN_INVOICES_PER_USER:
+            raise PaymentError(
+                f"شما {MAX_OPEN_INVOICES_PER_USER} صورتحساب باز دارید. "
+                "ابتدا یکی را پرداخت کنید یا منقضی شود، سپس دوباره تلاش کنید."
+            )
         taken = set((await s.execute(
             select(Invoice.expected_micro).where(
                 Invoice.network == net.key,
@@ -169,10 +180,16 @@ async def verify_tx_hash(
             "پرداخت با مبلغ اشتباه تأیید نمی‌شود."
         )
 
-    log_index, raw = matches[0]
     async with get_session() as s:
-        if await s.get(ConsumedTransfer, (net.chain_id, tx, log_index)) is not None:
+        # اولین لاگ مطابق مبلغ که هنوز مصرف نشده؛ اگر تراکنش چند لاگ هم‌مبلغ داشته باشد، هیچ‌کدام گم نمی‌شود
+        chosen = None
+        for log_index, raw in matches:
+            if await s.get(ConsumedTransfer, (net.chain_id, tx, log_index)) is None:
+                chosen = (log_index, raw)
+                break
+        if chosen is None:
             raise PaymentError("این تراکنش قبلاً برای صورتحساب دیگری استفاده شده.")
+        log_index, raw = chosen
         fresh = await s.get(Invoice, invoice_id)
         if fresh is None or fresh.status not in ("PENDING", "EXPIRED"):
             raise PaymentError("این صورتحساب دیگر قابل پرداخت نیست.")
@@ -186,16 +203,31 @@ async def verify_tx_hash(
     return VerifyOutcome("detected", "✅ تراکنش شما دریافت شد و در انتظار تأیید شبکه است. بعد از تأیید، فایل برایتان ارسال می‌شود.")
 
 
-async def _settle(tip: int, net: Network) -> list[int]:
+async def _still_on_chain(rpc: RpcClient, inv: Invoice) -> bool:
+    """قبل از PAID: رسید تراکنش هنوز موفق است و در همان بلاک قبلی است (در برابر reorg)."""
+    rec = await rpc.get_receipt(inv.tx_hash)
+    if rec is None or rec.get("status") != "0x1":
+        return False
+    return int(rec.get("blockNumber", "0x0"), 16) == inv.block_number
+
+
+async def _settle(tip: int, net: Network, rpc: RpcClient) -> list[int]:
+    """DETECTED → PAID فقط وقتی تأییدها کافی است و تراکنش هنوز روی زنجیره است.
+    اگر رسید تغییر کرده یا ناپدید شده، فاکتور PAID نمی‌شود و خطا ثبت می‌شود (fail-closed)."""
     paid: list[int] = []
     async with get_session() as s:
         rows = (await s.execute(
             select(Invoice).where(Invoice.network == net.key, Invoice.status == "DETECTED")
         )).scalars().all()
         for inv in rows:
-            if inv.block_number is not None and tip - inv.block_number + 1 >= net.confirmations:
-                inv.status = "PAID"
-                paid.append(inv.id)
+            if inv.block_number is None or tip - inv.block_number + 1 < net.confirmations:
+                continue
+            if not await _still_on_chain(rpc, inv):
+                log.error("invoice %s: tx %s no longer matches block %s (reorg?); not settled",
+                          inv.id, inv.tx_hash, inv.block_number)
+                continue
+            inv.status = "PAID"
+            paid.append(inv.id)
     return paid
 
 
@@ -215,6 +247,6 @@ async def settle_tick(net: Network, rpc: RpcClient, now: int | None = None) -> d
     if cid != net.chain_id:
         raise PaymentError(f"RPC با chainId={cid} پاسخ می‌دهد، ولی شبکه {net.chain_id} است")
     tip = await rpc.block_number()
-    paid = await _settle(tip, net)
+    paid = await _settle(tip, net, rpc)
     expired = await _expire(_now() if now is None else now)
     return {"network": net.key, "tip": tip, "paid": paid, "expired": expired}

@@ -30,6 +30,7 @@ from handlers.card import format_card, product_fields
 from handlers.owner_ui import (  # noqa: F401 - بازصادرات برای سازگاری
     CANCEL,
     LICENSES,
+    MAX_DESCRIPTION,
     MAX_FILE_BYTES,
     SKIP,
     STEP_PREFIX,
@@ -253,7 +254,7 @@ async def on_version_text(message: Message, state: FSMContext) -> None:
 
 @router.message(AddProduct.description, F.text)
 async def on_description_text(message: Message, state: FSMContext) -> None:
-    await _set_description(message, state, message.text.strip())
+    await _set_description(message, state, message.text.strip()[:MAX_DESCRIPTION])
 
 
 @router.message(AddProduct.license, F.text)
@@ -332,7 +333,8 @@ async def on_file(message: Message, state: FSMContext) -> None:
 
     await _cleanup_tmp_only(state)
     tmp = tempfile.mkdtemp(prefix="addproduct_")
-    file_name = doc.file_name or "product.zip"
+    # فقط نام پایه‌ی فایل: نام ارسالی تلگرام نباید مسیر بسازد (مثل ../)
+    file_name = Path(doc.file_name or "product.zip").name or "product.zip"
     local = Path(tmp) / file_name
     await message.bot.download(doc, destination=local)
 
@@ -476,8 +478,13 @@ async def on_callback(cb: CallbackQuery, state: FSMContext) -> None:
         return
 
     if action == "catset" and in_summary:
+        try:
+            cat_id = int(args[0])
+        except (ValueError, IndexError):
+            await msg.answer("دسته‌ی نامعتبر است.")
+            return
         async with get_session() as s:
-            cat = await s.get(Category, int(args[0]))
+            cat = await s.get(Category, cat_id)
         if cat is None:
             await msg.answer("این دسته پیدا نشد.")
             return
@@ -633,8 +640,12 @@ async def on_manage(cb: CallbackQuery, state: FSMContext) -> None:
     if not _is_owner(cb.from_user.id if cb.from_user else None):
         await cb.answer("فقط برای مالک", show_alert=True)
         return
-    _, raw_id, action = cb.data.split(":", 2)
-    pid = int(raw_id)
+    try:
+        _, raw_id, action = cb.data.split(":", 2)
+        pid = int(raw_id)
+    except ValueError:
+        await cb.answer("درخواست نامعتبر است.", show_alert=True)
+        return
     await cb.answer()
     msg = cb.message
 
@@ -725,7 +736,7 @@ async def on_edit_text(message: Message, state: FSMContext) -> None:
                 else:
                     product.sale_price_usdt_micro = usdt_to_micro(value)
             elif field == "desc":
-                product.description = value
+                product.description = value[:MAX_DESCRIPTION]
             elif field == "tags":
                 product.tags = None if value in ("-", "") else value[:500]
         except PaymentError as exc:

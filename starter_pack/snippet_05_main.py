@@ -6,11 +6,10 @@ import asyncio
 import logging
 
 from aiogram import Bot, Dispatcher
-
 from snippet_01_config import BOT_TOKEN
 from snippet_02_database import init_db
+from snippet_06_buyer_ui import _carts, _states, main_menu_keyboard
 from snippet_06_buyer_ui import router as buyer_router
-from snippet_06_buyer_ui import main_menu_keyboard, _carts, _states
 
 logging.basicConfig(
     level=logging.INFO,

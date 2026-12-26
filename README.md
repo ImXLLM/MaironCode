@@ -68,9 +68,15 @@ MaironCode/
 ├── database.py        # دیتابیس فروشگاه (محصولات، دسته‌بندی، سفارشات)
 ├── seed_demo.py       # وارد کردن داده‌های نمونه فروشگاه
 ├── handlers/
-│   ├── common.py      # /start و /help
-│   ├── shop.py        # UI دکمه‌ای فروشگاه (منو، سبد، سفارشات)
-│   └── chat.py        # چت با مدل + تاریخچه + /clear
+│   ├── menu.py        # /start، /help، منو و دکمه‌های خریدار/مالک
+│   ├── keyboards.py   # کیبوردها و متن دکمه‌ها
+│   ├── buy.py         # خرید با USDT (صورتحساب، ارسال هش)
+│   ├── purchases.py   # «خریدهای من» و دریافت دوباره
+│   ├── support.py     # پشتیبانی (پیام به مالک و /reply)
+│   ├── sales.py       # گزارش فروش مالک
+│   ├── owner.py       # افزودن/مدیریت محصول (فقط مالک)
+│   ├── owner_ui.py    # متن مراحل و کیبوردهای فرم مالک
+│   └── chat.py        # چت با هوش مصنوعی (فقط در حالت AI)
 ├── requirements.txt
 ├── .env.example
 ├── Procfile           # دستور اجرا برای Railway

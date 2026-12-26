@@ -7,15 +7,21 @@
 from __future__ import annotations
 
 import json
+import logging
 
-from aiogram import Router, F
+from aiogram import F, Router
 from aiogram.types import Message
 from openai import AsyncOpenAI
-
-from snippet_01_config import OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_MODEL, SYSTEM_PROMPT
+from snippet_01_config import (
+    OPENAI_API_KEY,
+    OPENAI_BASE_URL,
+    OPENAI_MODEL,
+    SYSTEM_PROMPT,
+)
 from snippet_02_database import get_session
 from snippet_03_shop_tools import TOOLS_SCHEMA, run_tool
 
+log = logging.getLogger("starter")
 router = Router()
 
 client = AsyncOpenAI(api_key=OPENAI_API_KEY or "missing-api-key", base_url=OPENAI_BASE_URL)
@@ -24,8 +30,14 @@ client = AsyncOpenAI(api_key=OPENAI_API_KEY or "missing-api-key", base_url=OPENA
 _history: dict[int, list[dict]] = {}
 
 
+MAX_HISTORY = 20  # سقف پیام‌ها برای هر کاربر؛ بدون آن حافظه بی‌حد رشد می‌کند
+
+
 def _get_history(user_id: int) -> list[dict]:
-    return _history.setdefault(user_id, [{"role": "system", "content": SYSTEM_PROMPT}])
+    history = _history.setdefault(user_id, [{"role": "system", "content": SYSTEM_PROMPT}])
+    if len(history) > MAX_HISTORY + 1:  # پرامپت سیستمی + آخرین پیام‌ها
+        del history[1: len(history) - MAX_HISTORY]
+    return history
 
 
 @router.message(F.text, ~F.text.startswith("/"))
@@ -78,9 +90,10 @@ async def chat_handler(message: Message) -> None:
             history.append({"role": "assistant", "content": choice.content})
             answer = choice.content
 
-    except Exception as exc:
+    except Exception:
+        log.exception("model call failed")
         history.pop()  # حذف پیام کاربر در صورت خطا
-        await message.answer(f"⚠️ خطا در ارتباط با مدل:\n{exc}")
+        await message.answer("⚠️ پاسخ از هوش مصنوعی گرفته نشد. دوباره تلاش کنید.")
         return
 
     for part in _split(answer):

@@ -18,6 +18,9 @@ from payments.worker import _send_product
 
 router = Router()
 MAX_LIST = 10
+# سقف دریافت مجدد برای هر فاکتور در هر اجرای بات (جلوگیری از اسپم آپلود)
+MAX_REDELIVERIES = 5
+_redeliveries: dict[int, int] = {}
 
 
 @router.message(Command("purchases"))
@@ -45,7 +48,15 @@ async def show_purchases(message: Message, state: FSMContext) -> None:
 
 @router.callback_query(F.data.startswith("redl:"))
 async def redeliver(cb: CallbackQuery) -> None:
-    inv_id = int(cb.data.split(":", 1)[1])
+    try:
+        inv_id = int(cb.data.split(":", 1)[1])
+    except (ValueError, IndexError):
+        await cb.answer("درخواست نامعتبر است.", show_alert=True)
+        return
+    used = _redeliveries.get(inv_id, 0)
+    if used >= MAX_REDELIVERIES:
+        await cb.answer("سقف دریافت مجدد این خرید پر شده. با پشتیبانی تماس بگیرید.", show_alert=True)
+        return
     async with get_session() as s:
         inv = await s.get(Invoice, inv_id)
         if inv is None or inv.user_id != cb.from_user.id or inv.status != "PAID":
@@ -55,6 +66,7 @@ async def redeliver(cb: CallbackQuery) -> None:
     if product is None:
         await cb.answer("این محصول دیگر موجود نیست.", show_alert=True)
         return
+    _redeliveries[inv_id] = used + 1
     await cb.answer("در حال ارسال…")
     try:
         await _send_product(cb.bot, cb.from_user.id, product)

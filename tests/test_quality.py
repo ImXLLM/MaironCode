@@ -81,3 +81,34 @@ async def test_successful_delivery_marks_invoice(paid_invoice):
     assert await worker.deliver_paid(bot, now=2000) == 1
     bot.send_document.assert_awaited_once()
     assert await worker.deliver_paid(bot, now=2001) == 0
+
+
+@pytest.mark.asyncio
+async def test_settle_refuses_when_tx_left_the_chain(db, monkeypatch):
+    """اگر تراکنش بعد از DETECTED از زنجیره حذف یا در بلاک دیگری ثبت شده باشد، فاکتور PAID نمی‌شود."""
+    from payments import service
+    from payments.networks import Network
+
+    now = int(time.time())
+    async with db() as s:
+        s.add(Invoice(user_id=BUYER, product_id=None, network="bsc", token="USDT",
+                      deposit_address="0x" + "1" * 40, expected_micro=999_000, status="DETECTED",
+                      created_at=now, expires_at=now + 60, tx_hash="0x" + "ab" * 32, block_number=100))
+        await s.commit()
+
+    net = Network(key="bsc", chain_id=56, rpc_url="x", deposit_address="0x" + "1" * 40,
+                  confirmations=3, tokens=[])
+
+    class Rpc:
+        def __init__(self, receipt):
+            self.receipt = receipt
+
+        async def get_receipt(self, tx):
+            return self.receipt
+
+    # رسید در بلاک دیگری → نباید settle شود
+    assert await service._settle(200, net, Rpc({"status": "0x1", "blockNumber": "0x65"})) == []
+    # رسید ناپدید شده → نباید settle شود
+    assert await service._settle(200, net, Rpc(None)) == []
+    # رسید درست در بلاک اصلی → باید PAID شود
+    assert len(await service._settle(200, net, Rpc({"status": "0x1", "blockNumber": "0x64"}))) == 1

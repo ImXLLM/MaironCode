@@ -7,28 +7,25 @@
 """
 from __future__ import annotations
 
-from typing import Dict, List
-
-from aiogram import Router, F
+from aiogram import F, Router
 from aiogram.types import (
     KeyboardButton,
     Message,
     ReplyKeyboardMarkup,
     ReplyKeyboardRemove,
 )
-
 from snippet_02_database import Order, OrderItem, Product, get_session
 
 router = Router()
 
 # ===== سبد خرید در حافظه (به ازای هر کاربر) =====
-_carts: Dict[int, List[dict]] = {}
+_carts: dict[int, list[dict]] = {}
 
 # ===== وضعیت جاری هر کاربر (برای مسیرها) =====
-_states: Dict[int, str] = {}
+_states: dict[int, str] = {}
 
 
-def _get_cart(user_id: int) -> List[dict]:
+def _get_cart(user_id: int) -> list[dict]:
     return _carts.setdefault(user_id, [])
 
 
@@ -263,7 +260,7 @@ async def _confirm_order(message: Message, address: str) -> None:
     async with get_session() as session:
         total = 0.0
         lines = []
-        order_items: List[tuple] = []
+        order_items: list[tuple] = []
         for item in cart:
             p = await session.get(Product, item["product_id"])
             if p and p.stock >= item["quantity"]:
