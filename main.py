@@ -5,11 +5,13 @@
 """
 import asyncio
 import logging
+import os
 
 from aiogram import Bot, Dispatcher
 
 from config import BOT_TOKEN
 from database import init_db
+from backup import run_backup_loop
 from handlers import buy, chat, common, owner, shop
 from payments.worker import run_payment_loop
 
@@ -42,12 +44,17 @@ async def main() -> None:
 
     bot = Bot(token=BOT_TOKEN)
 
+    owner_raw = os.getenv("OWNER_TELEGRAM_ID", "").strip()
+    owner_id = int(owner_raw) if owner_raw.isdigit() else None
+
     payment_task = asyncio.create_task(run_payment_loop(bot))
+    backup_task = asyncio.create_task(run_backup_loop(bot, owner_id))
     print("✅ Bot started. Press Ctrl+C to stop.")
     try:
         await dp.start_polling(bot)
     finally:
         payment_task.cancel()
+        backup_task.cancel()
 
 
 if __name__ == "__main__":

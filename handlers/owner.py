@@ -15,6 +15,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from backup import run_backup_once
 from payments.catalog import add_digital_product
 from payments.usdt import PaymentError
 
@@ -312,3 +313,17 @@ async def _confirm(message: Message, state: FSMContext) -> None:
     await message.answer(
         f"✅ محصول ثبت شد.\nشناسه: {product.id}\nخریداران با /buy {product.id} می‌خرند."
     )
+
+
+@router.message(Command("backup"))
+async def cmd_backup(message: Message) -> None:
+    if not _is_owner(message.from_user.id if message.from_user else None):
+        await message.answer("این فرمان فقط برای مالک فروشگاه است.")
+        return
+    await message.answer("⏳ در حال ساخت بک‌آپ...")
+    try:
+        result = await run_backup_once(message.bot, message.from_user.id)
+    except Exception as exc:  # noqa: BLE001
+        await message.answer(f"⚠️ بک‌آپ ناموفق بود: {exc}")
+        return
+    await message.answer(f"✅ بک‌آپ فرستاده شد ({result['parts']} فایل).")

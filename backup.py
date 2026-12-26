@@ -1,0 +1,221 @@
+"""بک‌آپ خودکار: دیتابیس (JSON، مستقل از نوع دیتابیس) + فایل‌های زیپ محصولات.
+
+هر BACKUP_INTERVAL_SECONDS (پیش‌فرض ۳۶۰۰) یک بار، فایل بک‌آپ به تلگرام مالک
+(OWNER_TELEGRAM_ID) فرستاده می‌شود. فایل‌های بزرگ‌تر از PART_BYTES به چند تکه
+تقسیم می‌شوند (سقف آپلود تلگرام برای بات ۵۰ مگابایت است).
+
+تنظیمات، توکن‌ها و .env در بک‌آپ نیستند.
+بازیابی: python backup.py restore <فایل_بک‌آپ.tar.gz>  (روی دیتابیس خالی)
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import json
+import logging
+import os
+import shutil
+import sys
+import tarfile
+import tempfile
+from decimal import Decimal
+from pathlib import Path
+
+from aiogram import Bot
+from aiogram.types import FSInputFile
+from sqlalchemy import DateTime, Date, insert, select, text
+
+import database
+from database import Base
+import payments.models  # noqa: F401  (ثبت جدول‌های پرداخت روی Base)
+from payments import catalog
+
+log = logging.getLogger("backup")
+
+PART_BYTES = 45 * 1024 * 1024
+DEFAULT_INTERVAL = 3600
+FIRST_RUN_DELAY = 60
+
+
+def _jsonable(value):
+    if isinstance(value, (dt.datetime, dt.date)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return str(value)
+    return value
+
+
+async def dump_database(out_file: Path) -> dict:
+    tables: dict[str, list[dict]] = {}
+    async with database.async_session() as s:
+        for table in Base.metadata.sorted_tables:
+            rows = (await s.execute(select(table))).mappings().all()
+            tables[table.name] = [{k: _jsonable(v) for k, v in r.items()} for r in rows]
+    payload = {
+        "format": 1,
+        "created_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "tables": tables,
+    }
+    out_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return {name: len(rows) for name, rows in tables.items()}
+
+
+def _storage_dir() -> Path:
+    return Path(catalog.DEFAULT_STORAGE_DIR)
+
+
+def build_archive(db_json: Path, out_path: Path) -> list[str]:
+    """tar.gz شامل db.json و فایل‌های storage. فایل‌های گم‌شده را برمی‌گرداند."""
+    missing = []
+    payload = json.loads(db_json.read_text(encoding="utf-8"))
+    with tarfile.open(out_path, "w:gz") as tar:
+        tar.add(db_json, arcname="db.json")
+        for prod in payload["tables"].get("products", []):
+            path = prod.get("file_path")
+            if path and not Path(path).exists():
+                missing.append(prod.get("name", "?"))
+            elif path:
+                tar.add(path, arcname=f"files/{Path(path).name}")
+    return missing
+
+
+def split_file(path: Path, part_bytes: int = PART_BYTES) -> list[Path]:
+    if path.stat().st_size <= part_bytes:
+        return [path]
+    parts = []
+    with open(path, "rb") as src:
+        index = 1
+        while True:
+            chunk = src.read(part_bytes)
+            if not chunk:
+                break
+            part = path.with_name(f"{path.name}.part{index:03d}")
+            part.write_bytes(chunk)
+            parts.append(part)
+            index += 1
+    return parts
+
+
+async def run_backup_once(bot: Bot, owner_id: int) -> dict:
+    stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d-%H%M")
+    tmp = Path(tempfile.mkdtemp(prefix="backup_"))
+    try:
+        counts = await dump_database(tmp / "db.json")
+        archive = tmp / f"shop-backup-{stamp}.tar.gz"
+        missing = build_archive(tmp / "db.json", archive)
+        parts = split_file(archive)
+        for i, part in enumerate(parts, 1):
+            caption = f"💾 بک‌آپ {stamp} (UTC)"
+            if len(parts) > 1:
+                caption += f"\nتکه {i} از {len(parts)} — برای بازیابی همه را کنار هم بگذار و با cat به هم بچسبان."
+            if i == 1:
+                caption += "\nرکوردها: " + ", ".join(f"{k}={v}" for k, v in counts.items())
+                if missing:
+                    caption += f"\n⚠️ فایل زیپ این محصولات روی دیسک نبود: {', '.join(missing)[:500]}"
+            await bot.send_document(chat_id=owner_id, document=FSInputFile(part), caption=caption[:1024])
+        log.info("backup sent: %s (%d part(s))", archive.name, len(parts))
+        return {"parts": len(parts), "counts": counts, "missing": missing}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+async def run_backup_loop(bot: Bot, owner_id: int | None, interval: int | None = None) -> None:
+    if owner_id is None:
+        log.warning("بک‌آپ خودکار غیرفعال است: OWNER_TELEGRAM_ID تنظیم نشده")
+        return
+    every = interval or int(os.getenv("BACKUP_INTERVAL_SECONDS", DEFAULT_INTERVAL))
+    await asyncio.sleep(FIRST_RUN_DELAY)
+    while True:
+        try:
+            await run_backup_once(bot, owner_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - حلقه نباید بمیرد
+            log.exception("backup failed")
+            try:
+                await bot.send_message(owner_id, f"⚠️ بک‌آپ ناموفق بود: {exc}")
+            except Exception:  # noqa: BLE001
+                pass
+        await asyncio.sleep(every)
+
+
+# ---------- بازیابی ----------
+
+async def restore_archive(archive: Path, storage_dir: Path | None = None) -> dict:
+    """روی دیتابیس خالی بازیابی می‌کند. اگر جدول‌ها داده داشته باشند، متوقف می‌شود."""
+    storage_dir = storage_dir or _storage_dir()
+    tmp = Path(tempfile.mkdtemp(prefix="restore_"))
+    try:
+        with tarfile.open(archive, "r:gz") as tar:
+            tar.extractall(tmp, filter="data") if hasattr(tarfile, "data_filter") else tar.extractall(tmp)
+        payload = json.loads((tmp / "db.json").read_text(encoding="utf-8"))
+        tables = payload["tables"]
+
+        async with database.async_session() as s:
+            for table in Base.metadata.sorted_tables:
+                if (await s.execute(select(table).limit(1))).first() is not None:
+                    raise RuntimeError(f"دیتابیس خالی نیست (جدول {table.name}). بازیابی لغو شد.")
+
+        storage_dir.mkdir(parents=True, exist_ok=True)
+        for prod in tables.get("products", []):
+            old = prod.get("file_path")
+            if old:
+                src = tmp / "files" / Path(old).name
+                if src.exists():
+                    dst = storage_dir / Path(old).name
+                    shutil.copy2(src, dst)
+                    prod["file_path"] = str(dst)
+
+        counts = {}
+        async with database.async_session() as s:
+            for table in Base.metadata.sorted_tables:
+                rows = tables.get(table.name, [])
+                if not rows:
+                    counts[table.name] = 0
+                    continue
+                converted = [{k: _from_json(table, k, v) for k, v in r.items()} for r in rows]
+                await s.execute(insert(table), converted)
+                counts[table.name] = len(rows)
+            await _fix_sequences(s)
+            await s.commit()
+        return counts
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _from_json(table, col_name, value):
+    if value is None or col_name not in table.c:
+        return value
+    col = table.c[col_name]
+    if isinstance(col.type, DateTime) and isinstance(value, str):
+        return dt.datetime.fromisoformat(value)
+    if isinstance(col.type, Date) and isinstance(value, str):
+        return dt.date.fromisoformat(value)
+    return value
+
+
+async def _fix_sequences(session) -> None:
+    """روی PostgreSQL، سکانس‌های id بعد از درج با id صریح باید جلو کشیده شوند."""
+    if session.bind.dialect.name != "postgresql":
+        return
+    for table in Base.metadata.sorted_tables:
+        if "id" in table.c:
+            await session.execute(text(
+                f"SELECT setval(pg_get_serial_sequence('{table.name}', 'id'), "
+                f"COALESCE((SELECT MAX(id) FROM {table.name}), 1), "
+                f"(SELECT MAX(id) IS NOT NULL FROM {table.name}))"
+            ))
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "restore":
+        from database import init_db
+
+        async def _main():
+            await init_db()
+            counts = await restore_archive(Path(sys.argv[2]))
+            print("بازیابی شد:", counts)
+
+        asyncio.run(_main())
+    else:
+        print("استفاده: python backup.py restore <archive.tar.gz>")

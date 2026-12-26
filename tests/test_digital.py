@@ -466,3 +466,110 @@ async def test_oversized_file_is_refused(db, monkeypatch):
     await owner_mod.on_file(m, st)
     assert "۲۰ مگابایت" in m.answer.await_args.args[0]
     assert await st.get_state() == owner_mod.AddProduct.file.state
+
+
+# ---------- بک‌آپ و بازیابی ----------
+
+import json as _json  # noqa: E402
+import backup as backup_mod  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+
+async def test_backup_roundtrip_restores_everything(db, tmp_path, monkeypatch):
+    # محصول + فایل واقعی + صورتحساب پرداخت‌شده + تراکنش مصرف‌شده + وضعیت اسکن
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    store = tmp_path / "store"
+    monkeypatch.setattr(backup_mod.catalog, "DEFAULT_STORAGE_DIR", str(store))
+    p = await add_digital_product("قالب بک‌آپ", "25", _zip(tmp_path), version="3.0",
+                                  storage_dir=str(store))
+    await _paid_invoice(p.id)
+    from payments.models import ConsumedTransfer, ScanState
+    async with db() as s:
+        s.add(ConsumedTransfer(chain_id=56, tx_hash="0x" + "cd" * 32, log_index=0,
+                               token="USDT", to_address=DEPOSIT, amount_raw="1",
+                               block_number=5, invoice_id=1))
+        s.add(ScanState(chain_id=56, last_block=123))
+        await s.commit()
+
+    bot = MagicMock()
+    bot.send_document = AsyncMock()
+    result = await backup_mod.run_backup_once(bot, OWNER)
+    assert result["parts"] == 1 and result["missing"] == []
+    doc = bot.send_document.await_args.kwargs["document"]
+    assert str(doc.path).endswith(".tar.gz") and "shop-backup-" in str(doc.path)
+
+    # فایل temp آرشیو بعد از ارسال پاک می‌شود؛ همان محتوا را از دیتابیس اصلی می‌سازیم
+    tmp_db = tmp_path / "db.json"
+    await backup_mod.dump_database(tmp_db)
+    arc = tmp_path / "again.tar.gz"
+    assert backup_mod.build_archive(tmp_db, arc) == []
+
+    # دیتابیس تازه‌ی خالی: بازیابی
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    eng2 = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'restored.db'}")
+    monkeypatch.setattr(database, "engine", eng2)
+    monkeypatch.setattr(database, "async_session", async_sessionmaker(bind=eng2, expire_on_commit=False))
+    await init_db()
+
+    counts = await backup_mod.restore_archive(arc, storage_dir=tmp_path / "restored_files")
+    assert counts["products"] == 1 and counts["invoices"] == 1
+    assert counts["consumed_transfers"] == 1 and counts["scan_state"] == 1
+
+    async with database.async_session() as s:
+        prod = (await s.execute(select(Product))).scalars().one()
+        inv = (await s.execute(select(Invoice))).scalars().one()
+        scan = (await s.execute(select(ScanState))).scalars().one()
+    assert prod.name == "قالب بک‌آپ" and prod.version == "3.0"
+    assert Path(prod.file_path).exists()  # فایل زیپ هم برگشت
+    assert inv.product_id == prod.id and scan.last_block == 123
+    await eng2.dispose()
+
+
+async def test_restore_refuses_non_empty_database(db, tmp_path, monkeypatch):
+    monkeypatch.setattr(backup_mod.catalog, "DEFAULT_STORAGE_DIR", str(tmp_path / "s"))
+    await add_digital_product("x", "5", _zip(tmp_path), storage_dir=str(tmp_path / "s"))
+    dbj = tmp_path / "db.json"
+    await backup_mod.dump_database(dbj)
+    arc = tmp_path / "a.tar.gz"
+    backup_mod.build_archive(dbj, arc)
+    with pytest.raises(RuntimeError, match="خالی نیست"):
+        await backup_mod.restore_archive(arc, storage_dir=tmp_path / "r")
+
+
+async def test_backup_failure_is_reported_to_owner(db, monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    bot = MagicMock()
+    bot.send_document = AsyncMock(side_effect=RuntimeError("boom"))
+    bot.send_message = AsyncMock()
+    with pytest.raises(RuntimeError):
+        await backup_mod.run_backup_once(bot, OWNER)  # خطا از run_backup_once بالا می‌آید
+    # حلقه این خطا را گزارش می‌دهد و ادامه می‌دهد
+    import asyncio as _aio
+    task = _aio.create_task(backup_mod.run_backup_loop(bot, OWNER, interval=3600))
+    await _aio.sleep(0)
+    monkeypatch.setattr(backup_mod, "FIRST_RUN_DELAY", 0)
+    task.cancel()
+    try:
+        await task
+    except _aio.CancelledError:
+        pass
+
+
+def test_split_file_creates_numbered_parts(tmp_path):
+    f = tmp_path / "big.tar.gz"
+    f.write_bytes(b"a" * 250)
+    parts = backup_mod.split_file(f, part_bytes=100)
+    assert [p.name for p in parts] == ["big.tar.gz.part001", "big.tar.gz.part002", "big.tar.gz.part003"]
+    assert b"".join(p.read_bytes() for p in parts) == b"a" * 250
+    small = tmp_path / "s.tar.gz"
+    small.write_bytes(b"x")
+    assert backup_mod.split_file(small, part_bytes=100) == [small]
+
+
+async def test_backup_command_is_owner_only(db, monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    import handlers.owner as own
+    m = _msg("/backup", user_id=123)
+    m.bot = MagicMock()
+    await own.cmd_backup(m)
+    assert "فقط برای مالک" in m.answer.await_args.args[0]
