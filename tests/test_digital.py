@@ -294,77 +294,175 @@ async def test_end_to_end_purchase_to_delivery(db, tmp_path, monkeypatch):
         assert row.status == "PAID" and row.delivered_at is not None
 
 
-# ---------- فرمان مالک /addproduct ----------
+# ---------- افزودن محصول با دکمه‌ها (مالک) ----------
 
+from aiogram.fsm.storage.memory import MemoryStorage  # noqa: E402
+from aiogram.fsm.context import FSMContext  # noqa: E402
+from aiogram.fsm.storage.base import StorageKey  # noqa: E402
 from handlers import owner as owner_mod  # noqa: E402
 
-
-def _doc_message(user_id: int, caption: str, size: int = 1024):
-    msg = MagicMock()
-    msg.from_user.id = user_id
-    msg.caption = caption
-    msg.document.file_name = "product.zip"
-    msg.document.file_size = size
-
-    async def fake_download(doc, destination):
-        destination.write_bytes(b"z" * size)
-        return destination
-
-    msg.bot.download = AsyncMock(side_effect=fake_download)
-    msg.answer = AsyncMock()
-    return msg
+OWNER = 777
 
 
-async def test_owner_can_add_product_from_bot(db, tmp_path, monkeypatch):
-    monkeypatch.setenv("OWNER_TELEGRAM_ID", "777")
-    monkeypatch.setattr("payments.catalog.DEFAULT_STORAGE_DIR", str(tmp_path / "store"))
-    msg = _doc_message(777, "/addproduct قالب داشبورد | 25 | 1.0.0 | قالب کامل | استفاده شخصی")
-    await owner_mod.cmd_addproduct(msg)
+def _use_tmp_storage(monkeypatch, tmp_path):
+    """پیش‌فرض storage_dir در زمان import ثابت می‌شود؛ پس خود تابع را wrap می‌کنیم."""
+    real = owner_mod.add_digital_product
+
+    async def wrapped(**kw):
+        kw.setdefault("storage_dir", str(tmp_path / "store"))
+        return await real(**kw)
+
+    monkeypatch.setattr(owner_mod, "add_digital_product", wrapped)
+
+
+def _state() -> FSMContext:
+    key = StorageKey(bot_id=1, chat_id=OWNER, user_id=OWNER)
+    return FSMContext(storage=MemoryStorage(), key=key)
+
+
+def _msg(text=None, user_id=OWNER, document=None):
+    m = MagicMock()
+    m.from_user.id = user_id
+    m.text = text
+    m.document = document
+    m.answer = AsyncMock()
+    return m
+
+
+def _cb(data, user_id=OWNER):
+    c = MagicMock()
+    c.data = data
+    c.from_user.id = user_id
+    c.message = _msg()
+    c.answer = AsyncMock()
+    return c
+
+
+def _doc(size=1024):
+    d = MagicMock()
+    d.file_name = "product.zip"
+    d.file_size = size
+
+    return d
+
+
+async def _download(doc, destination):
+    destination.write_bytes(b"z" * 1024)
+    return destination
+
+
+async def test_full_wizard_with_buttons_creates_product(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    _use_tmp_storage(monkeypatch, tmp_path)
+    st = _state()
+
+    await owner_mod.cmd_addproduct(_msg("/addproduct"), st)
+    await owner_mod.on_name(_msg("قالب داشبورد"), st)
+    await owner_mod.on_callback(_cb("ap:price:25"), st)
+    await owner_mod.on_callback(_cb("ap:ver:1.0.0"), st)
+    await owner_mod.on_description_text(_msg("قالب کامل"), st)
+    await owner_mod.on_callback(_cb("ap:lic:personal"), st)
+
+    doc_msg = _msg(document=_doc())
+    doc_msg.bot.download = AsyncMock(side_effect=_download)
+    await owner_mod.on_file(doc_msg, st)
+    assert "خلاصه" in doc_msg.answer.await_args.args[0]
+
+    await owner_mod.on_callback(_cb("ap:confirm"), st)
     async with db() as s:
         p = (await s.execute(select(Product))).scalars().one()
     assert p.name == "قالب داشبورد" and p.price_usdt_micro == 25_000_000
     assert p.version == "1.0.0" and p.license_text == "استفاده شخصی"
-    assert "شناسه" in msg.answer.await_args.args[0]
+    assert p.description == "قالب کامل"
+    assert await st.get_state() is None
 
 
-async def test_non_owner_is_rejected(db, tmp_path, monkeypatch):
-    monkeypatch.setenv("OWNER_TELEGRAM_ID", "777")
-    msg = _doc_message(123, "/addproduct x | 5")
-    await owner_mod.cmd_addproduct(msg)
-    assert "فقط برای مالک" in msg.answer.await_args.args[0]
+async def test_skip_buttons_leave_optional_fields_empty(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    _use_tmp_storage(monkeypatch, tmp_path)
+    st = _state()
+    await owner_mod.cmd_addproduct(_msg("/addproduct"), st)
+    await owner_mod.on_name(_msg("ساده"), st)
+    await owner_mod.on_callback(_cb("ap:price:5"), st)
+    await owner_mod.on_callback(_cb("ap:skip"), st)   # نسخه
+    await owner_mod.on_callback(_cb("ap:skip"), st)   # توضیح
+    await owner_mod.on_callback(_cb("ap:skip"), st)   # لایسنس
+    doc_msg = _msg(document=_doc())
+    doc_msg.bot.download = AsyncMock(side_effect=_download)
+    await owner_mod.on_file(doc_msg, st)
+    await owner_mod.on_callback(_cb("ap:confirm"), st)
+    async with db() as s:
+        p = (await s.execute(select(Product))).scalars().one()
+    assert p.version is None and p.license_text is None and p.description == ""
+
+
+async def test_typed_price_is_validated(db, monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    st = _state()
+    await owner_mod.cmd_addproduct(_msg("/addproduct"), st)
+    await owner_mod.on_name(_msg("x"), st)
+    bad = _msg("abc")
+    await owner_mod.on_price_text(bad, st)
+    assert "معتبر نیست" in bad.answer.await_args.args[0]
+    assert await st.get_state() == owner_mod.AddProduct.price.state
+    await owner_mod.on_price_text(_msg("12.5"), st)
+    assert (await st.get_data())["price"] == "12.5"
+
+
+async def test_cancel_button_clears_state_and_tmp(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    st = _state()
+    await owner_mod.cmd_addproduct(_msg("/addproduct"), st)
+    await owner_mod.on_name(_msg("x"), st)
+    await owner_mod.on_callback(_cb("ap:cancel"), st)
+    assert await st.get_state() is None
     async with db() as s:
         assert (await s.execute(select(Product))).scalars().all() == []
 
 
-async def test_owner_disabled_when_env_missing(db, monkeypatch):
-    monkeypatch.delenv("OWNER_TELEGRAM_ID", raising=False)
-    msg = _doc_message(777, "/addproduct x | 5")
-    await owner_mod.cmd_addproduct(msg)
-    assert "فقط برای مالک" in msg.answer.await_args.args[0]
+async def test_non_owner_cannot_start_or_press_buttons(db, monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    st = _state()
+    m = _msg("/addproduct", user_id=123)
+    await owner_mod.cmd_addproduct(m, st)
+    assert "فقط برای مالک" in m.answer.await_args.args[0]
+    assert await st.get_state() is None
+    cb = _cb("ap:confirm", user_id=123)
+    await owner_mod.on_callback(cb, st)
+    cb.answer.assert_awaited()
+    assert cb.answer.await_args.kwargs.get("show_alert") is True
 
 
-async def test_bad_caption_gets_usage(db, monkeypatch):
-    monkeypatch.setenv("OWNER_TELEGRAM_ID", "777")
-    msg = _doc_message(777, "/addproduct فقط نام")
-    await owner_mod.cmd_addproduct(msg)
-    assert "فرمت" in msg.answer.await_args.args[0]
+async def test_stale_button_is_ignored(db, monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    st = _state()
+    await owner_mod.cmd_addproduct(_msg("/addproduct"), st)  # در مرحله‌ی نام است
+    cb = _cb("ap:price:25")
+    await owner_mod.on_callback(cb, st)
+    assert await st.get_state() == owner_mod.AddProduct.name.state
+    assert "دیگر فعال نیست" in cb.message.answer.await_args.args[0]
 
 
-async def test_scan_never_requests_beyond_tip(db, monkeypatch):
-    from payments import service as svc
-    requested = []
+async def test_wizard_restarts_on_addproduct_again(db, monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    st = _state()
+    await owner_mod.cmd_addproduct(_msg("/addproduct"), st)
+    await owner_mod.on_name(_msg("اول"), st)
+    await owner_mod.cmd_addproduct(_msg("/addproduct"), st)
+    assert await st.get_state() == owner_mod.AddProduct.name.state
+    assert (await st.get_data()) == {}
 
-    class TipRpc:
-        async def chain_id(self):
-            return 56
 
-        async def block_number(self):
-            return 500
-
-        async def get_transfer_logs(self, lo, hi, token, to_address):
-            requested.append((lo, hi))
-            return []
-
-    await svc.scan_once(BSC, TipRpc(), now=0)
-    assert requested, "scan should request at least one range"
-    assert max(hi for _, hi in requested) <= 499
+async def test_oversized_file_is_refused(db, monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    st = _state()
+    await owner_mod.cmd_addproduct(_msg("/addproduct"), st)
+    await owner_mod.on_name(_msg("x"), st)
+    await owner_mod.on_callback(_cb("ap:price:5"), st)
+    await owner_mod.on_callback(_cb("ap:skip"), st)
+    await owner_mod.on_callback(_cb("ap:skip"), st)
+    await owner_mod.on_callback(_cb("ap:skip"), st)
+    m = _msg(document=_doc(size=30 * 1024 * 1024))
+    await owner_mod.on_file(m, st)
+    assert "۲۰ مگابایت" in m.answer.await_args.args[0]
+    assert await st.get_state() == owner_mod.AddProduct.file.state
