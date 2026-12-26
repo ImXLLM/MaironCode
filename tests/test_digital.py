@@ -798,3 +798,20 @@ async def test_buy_button_creates_invoice(db, tmp_path, monkeypatch):
     cb.message.answer = AsyncMock()
     await buy_mod.on_buy_button(cb)
     assert "صورتحساب" in cb.message.answer.await_args.args[0]
+
+
+async def test_buy_button_failure_is_reported_not_silent(db, tmp_path, monkeypatch):
+    """اگر ساخت صورتحساب خطا بدهد، کاربر باید پیام خطا بگیرد (نه سکوت)."""
+    p = await add_digital_product("خطا", "5", _zip(tmp_path), storage_dir=str(tmp_path / "s"))
+    monkeypatch.setattr(buy_mod, "load_networks", lambda: {"bsc": BSC})
+
+    async def boom(**kwargs):
+        raise RuntimeError("db down")
+    monkeypatch.setattr(buy_mod, "create_invoice", boom)
+    cb = MagicMock()
+    cb.data = f"buy:{p.id}"
+    cb.from_user.id = 42
+    cb.answer = AsyncMock()
+    cb.message.answer = AsyncMock()
+    await buy_mod.on_buy_button(cb)
+    assert "انجام نشد" in cb.message.answer.await_args.args[0]

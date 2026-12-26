@@ -1,4 +1,5 @@
 """خرید محصول دیجیتال با USDT: /shop (لیست) و /buy <شناسه> [شبکه] (صورتحساب)."""
+import logging
 from pathlib import Path
 
 from aiogram import Router
@@ -16,6 +17,7 @@ from payments.service import INVOICE_TTL_SECS, create_invoice
 from payments.usdt import PaymentError, format_micro
 
 router = Router()
+log = logging.getLogger("buy")
 
 NETWORK_TITLES = {"bsc": "BSC (BNB Smart Chain)"}
 
@@ -141,12 +143,18 @@ async def cmd_buy(message: Message, command: CommandObject) -> None:
 
 @router.callback_query(F.data.startswith("buy:"))
 async def on_buy_button(cb: CallbackQuery) -> None:
-    await cb.answer()
+    """کلیک «🛒 خرید با USDT». هر کلیک لاگ می‌شود و هر خطا به کاربر گزارش می‌شود."""
+    log.info("buy button clicked: user=%s data=%s", cb.from_user.id, cb.data)
+    try:
+        await cb.answer()
+    except Exception:  # noqa: BLE001 - پاسخ به کلیک نباید مانع ساخت صورتحساب شود
+        log.exception("answer_callback_query failed")
     try:
         product_id = int(cb.data.split(":", 1)[1])
-    except ValueError:
-        return
-    await start_purchase(cb.message.answer, cb.from_user.id, product_id, None)
+        await start_purchase(cb.message.answer, cb.from_user.id, product_id, None)
+    except Exception:  # noqa: BLE001
+        log.exception("buy button failed: data=%s", cb.data)
+        await cb.message.answer("⚠️ ساخت صورتحساب انجام نشد. دوباره تلاش کنید، یا به مالک خبر دهید.")
 
 
 async def start_purchase(answer, user_id: int, product_id: int, net_key: str | None) -> None:
