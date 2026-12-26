@@ -41,20 +41,31 @@ class Support(StatesGroup):
     waiting = State()
 
 
+# رنگ دکمه‌ها (سبک تلگرام): آبی = مرور، سبز = کمک و هوش مصنوعی، قرمز = پشتیبانی.
+# کلاینت‌های قدیمی رنگ را نادیده می‌گیرند و دکمه‌ها همچنان کار می‌کنند.
+STYLE_BROWSE = "primary"
+STYLE_HELP = "success"
+STYLE_SUPPORT = "danger"
+
+
+def _btn(text: str, style: str | None = None) -> KeyboardButton:
+    return KeyboardButton(text=text, style=style)
+
+
 def main_menu_keyboard(user_id: int | None) -> ReplyKeyboardMarkup:
     rows = [
-        [KeyboardButton(text=BTN_SHOP), KeyboardButton(text=BTN_SEARCH)],
-        [KeyboardButton(text=BTN_PURCHASES), KeyboardButton(text=BTN_SUPPORT)],
-        [KeyboardButton(text=BTN_AI), KeyboardButton(text=BTN_HELP)],
+        [_btn(BTN_SHOP, STYLE_BROWSE), _btn(BTN_SEARCH, STYLE_BROWSE)],
+        [_btn(BTN_PURCHASES, STYLE_BROWSE), _btn(BTN_SUPPORT, STYLE_SUPPORT)],
+        [_btn(BTN_AI, STYLE_HELP), _btn(BTN_HELP, STYLE_HELP)],
     ]
     if is_owner(user_id):
-        rows.insert(0, [KeyboardButton(text=BTN_ADD), KeyboardButton(text=BTN_PRODUCTS)])
-        rows.insert(1, [KeyboardButton(text=BTN_SALES), KeyboardButton(text=BTN_BACKUP)])
+        rows.insert(0, [_btn(BTN_ADD, STYLE_HELP), _btn(BTN_PRODUCTS, STYLE_BROWSE)])
+        rows.insert(1, [_btn(BTN_SALES, STYLE_BROWSE), _btn(BTN_BACKUP)])
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
 def ai_keyboard() -> ReplyKeyboardMarkup:
-    return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=BTN_BACK)]], resize_keyboard=True)
+    return ReplyKeyboardMarkup(keyboard=[[_btn(BTN_BACK, STYLE_SUPPORT)]], resize_keyboard=True)
 
 
 HELP_TEXT = (
