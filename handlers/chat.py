@@ -8,8 +8,9 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 from openai import AsyncOpenAI
+from sqlalchemy import select
 
-from config import OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_MODEL
+from config import OPENAI_API_KEY, OPENAI_BASE_URL, OPENAI_MODEL, SHOP_NAME
 from handlers.keyboards import AiChat, ai_keyboard, main_menu_keyboard
 
 router = Router()
@@ -56,6 +57,66 @@ def _get_history(user_id: int) -> list[dict[str, str]]:
     return _history.setdefault(user_id, [{"role": "system", "content": SYSTEM_PROMPT}])
 
 
+CATALOG_CACHE_SECS = 60   # فهرست محصولات هر ۶۰ ثانیه از دیتابیس خوانده می‌شود، نه برای هر پیام
+MAX_CATALOG_ITEMS = 40
+MAX_DESC_CHARS = 200
+_catalog_cache: dict[str, object] = {"at": 0.0, "text": ""}
+
+
+def _format_catalog(rows: list) -> str:
+    """فهرست محصولات فعال را به متن کوتاه برای مدل تبدیل می‌کند."""
+    if not rows:
+        return "هنوز محصولی برای فروش ثبت نشده است."
+    lines = []
+    for p in rows:
+        price = (p.sale_price_usdt_micro or p.price_usdt_micro)
+        price_txt = f"{price / 1_000_000:g} USDT" if price else "قیمت نامشخص"
+        if p.sale_price_usdt_micro and p.price_usdt_micro:
+            price_txt += f" (قیمت اصلی {p.price_usdt_micro / 1_000_000:g})"
+        desc = (p.description or "").replace("\n", " ").strip()[:MAX_DESC_CHARS]
+        extras = []
+        if p.version:
+            extras.append(f"نسخه {p.version}")
+        if p.tags:
+            extras.append(f"برچسب‌ها: {p.tags}")
+        meta = f" [{'، '.join(extras)}]" if extras else ""
+        lines.append(f"- {p.name} — {price_txt}{meta}: {desc}")
+    return "\n".join(lines)
+
+
+async def _catalog_text() -> str:
+    import time
+
+    from database import Product, get_session
+
+    now = time.time()
+    if now - float(_catalog_cache["at"]) < CATALOG_CACHE_SECS:
+        return str(_catalog_cache["text"])
+    async with get_session() as s:
+        rows = (await s.execute(
+            select(Product).where(Product.product_type == "digital", Product.active.is_(True))
+            .order_by(Product.id).limit(MAX_CATALOG_ITEMS)
+        )).scalars().all()
+    text = _format_catalog(list(rows))
+    _catalog_cache.update(at=now, text=text)
+    return text
+
+
+async def build_system_prompt() -> str:
+    """پرامپت سیستمی: هویت فروشگاه + فقط محصولات واقعی فعال. مدل نباید چیزی بیرون از این فهرست بسازد."""
+    catalog = await _catalog_text()
+    return (
+        f"تو دستیار هوشمند فروشگاه «{SHOP_NAME}» هستی. فروشگاه محصولات دیجیتال را با USDT می‌فروشد.\n"
+        "قوانین:\n"
+        "1) فقط دربارهٔ محصولاتی جواب بده که در فهرست زیر هستند. محصول، قیمت یا ویژگی تازه نساز.\n"
+        "2) اگر چیزی در فهرست نیست، صادقانه بگو که الان در فروشگاه نیست و پیشنهاد کن از «🔍 جستجو» یا «🛍 فروشگاه» استفاده کند.\n"
+        "3) قیمت‌ها را فقط با USDT بگو. خرید از دکمه‌ی «🛍 فروشگاه» انجام می‌شود، نه در گفتگو.\n"
+        "4) از کلید، رمز، اطلاعات مالک یا جزئیات زیرساخت حرف نزن.\n"
+        "5) همیشه به زبان پیامِ کاربر جواب بده و کوتاه و روشن باش.\n\n"
+        f"فهرست محصولات فعال:\n{catalog}"
+    )
+
+
 def _trim(history: list[dict[str, str]]) -> None:
     """پرامپت سیستمی را نگه می‌دارد و فقط آخرین MAX_HISTORY پیام را."""
     if len(history) > MAX_HISTORY + 1:
@@ -80,6 +141,7 @@ async def chat_handler(message: Message, state: FSMContext) -> None:
         return
 
     history = _get_history(message.from_user.id)
+    history[0] = {"role": "system", "content": await build_system_prompt()}  # همیشه فهرست تازه
     history.append({"role": "user", "content": message.text})
     _trim(history)
 

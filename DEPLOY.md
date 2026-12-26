@@ -23,6 +23,7 @@
 |---|---|---|
 | `BOT_TOKEN` | توکن BotFather | الزامی |
 | `OPENAI_API_KEY` | کلید مدل | الزامی برای چت |
+| `SHOP_NAME` | `فروشگاه دیجیتال` | نامی که هوش مصنوعی با آن خودش را معرفی می‌کند؛ بهتر است نام واقعی فروشگاه را بگذارید |
 | `OPENAI_BASE_URL` | `https://openrouter.ai/api/v1` | |
 | `OPENAI_MODEL` | نام مدل | |
 | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` | اسم سرویس دیتابیس باید دقیقاً `Postgres` باشد |
