@@ -9,8 +9,8 @@ from aiogram import Bot, Dispatcher
 
 from snippet_01_config import BOT_TOKEN
 from snippet_02_database import init_db
-from snippet_04_tool_calling_handler import router as chat_router
-from snippet_04_tool_calling_handler import _history
+from snippet_06_buyer_ui import router as buyer_router
+from snippet_06_buyer_ui import main_menu_keyboard, _carts, _states
 
 logging.basicConfig(
     level=logging.INFO,
@@ -19,19 +19,21 @@ logging.basicConfig(
 
 dp = Dispatcher()
 
-# ابزارهای فروشگاه به Dispatcher وصل می‌شوند
-dp.include_router(chat_router)
+# UI دکمه‌ای برای خریدار به Dispatcher وصل می‌شود
+dp.include_router(buyer_router)
 
 
-# ===== دستورات پایه =====
+# ===== دستور /start =====
 @dp.message()
 async def cmd_start(message):
     if message.text and message.text.startswith("/start"):
-        _history.pop(message.from_user.id, None)
+        uid = message.from_user.id
+        _carts.pop(uid, None)
+        _states.pop(uid, None)
         await message.answer(
-            "👋 بات فروشگاه سلام می‌گوید. می‌توانی محصولات را جستجو کنی، "
-            "اطلاعات محصول را ببینی یا سفارش بدهی.\n\n"
-            "مثال: محصولات رو نمایش بده  /  محصول ۱ رو بخر"
+            "👋 بات فروشگاه سلام می‌گوید.\n"
+            "برای خرید از دکمه‌های زیر استفاده کن:",
+            reply_markup=main_menu_keyboard(),
         )
 
 
