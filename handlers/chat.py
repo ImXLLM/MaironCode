@@ -27,8 +27,16 @@ MAX_HISTORY = 20  # تعداد پیام‌های کاربر و دستیار که
 MIN_SECONDS_BETWEEN = 5  # حداقل فاصله‌ی بین دو پیام AI برای یک کاربر
 MAX_CALLS_PER_DAY = 100  # سقف پیام AI روزانه برای یک کاربر (هزینه‌ی مدل روی کلید مالک است)
 
+MAX_TRACKED_USERS = 5000  # سقف تعداد کاربرانی که حافظه‌ی گفتگو و سهمیه در حافظه نگه داشته می‌شود
+
 _last_call: dict[int, float] = {}
 _day_calls: dict[int, tuple[int, int]] = {}  # user_id -> (روز، تعداد)
+
+
+def _bound(store: dict) -> None:
+    """قدیمی‌ترین ورودی‌ها را حذف می‌کند تا حافظه با تعداد کاربران بی‌حد رشد نکند."""
+    while len(store) > MAX_TRACKED_USERS:
+        store.pop(next(iter(store)))
 
 
 def _allow_call(user_id: int, now: float | None = None) -> str | None:
@@ -46,6 +54,8 @@ def _allow_call(user_id: int, now: float | None = None) -> str | None:
         return "امروز به سقف پرسش‌های هوش مصنوعی رسیده‌اید. فردا دوباره امتحان کنید."
     _last_call[user_id] = now
     _day_calls[user_id] = (day, count + 1)
+    _bound(_last_call)
+    _bound(_day_calls)
     return None
 
 _history: dict[int, list[dict[str, str]]] = {}
@@ -57,7 +67,10 @@ SYSTEM_PROMPT = (
 
 
 def _get_history(user_id: int) -> list[dict[str, str]]:
-    return _history.setdefault(user_id, [{"role": "system", "content": SYSTEM_PROMPT}])
+    if user_id not in _history:
+        _history[user_id] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        _bound(_history)
+    return _history[user_id]
 
 
 CATALOG_CACHE_SECS = 60   # فهرست محصولات هر ۶۰ ثانیه از دیتابیس خوانده می‌شود، نه برای هر پیام

@@ -22,6 +22,9 @@ log = logging.getLogger("payments")
 MAX_DELIVERY_ATTEMPTS = 5
 
 
+TELEGRAM_TEXT_LIMIT = 4096
+
+
 class DeliveryError(RuntimeError):
     pass
 
@@ -39,10 +42,10 @@ async def _send_product(bot: Bot, user_id: int, product: Product) -> None:
         return
     if product.r2_key:
         url = storage.presign_get(product.r2_key)
-        await bot.send_message(
-            chat_id=user_id,
-            text=f"{caption}\n\n⬇️ لینک دانلود (فقط ۵ دقیقه معتبر است، در صورت انقضا دوباره اطلاع دهید):\n{url}",
-        )
+        tail = f"\n\n⬇️ لینک دانلود (فقط ۵ دقیقه معتبر است، در صورت انقضا دوباره اطلاع دهید):\n{url}"
+        room = TELEGRAM_TEXT_LIMIT - len(tail)
+        head = caption if len(caption) <= room else caption[: max(0, room - 1)] + "…"  # حد ۴۰۹۶ تلگرام
+        await bot.send_message(chat_id=user_id, text=head + tail)
         return
     raise DeliveryError("فایل محصول برای تحویل در دسترس نیست")
 

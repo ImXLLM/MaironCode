@@ -16,8 +16,14 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# کاربر غیر-root برای اجرای بات؛ اگر کانتینر پیدا شود، به دسترسی root دسترسی ندارد
+RUN useradd --create-home --uid 10001 app \
+    && mkdir -p /data/products \
+    && chown -R app:app /data
+
 # کپی کل پروژه
-COPY . .
+COPY --chown=app:app . .
+USER app
 
 # داده‌ها در دیتابیس (PostgreSQL از طریق DATABASE_URL) و فایل‌های زیپ روی volume ذخیره می‌شوند.
 # مسیر volume را در Railway روی /data بگذار و DIGITAL_STORAGE_DIR=/data/products را تنظیم کن.

@@ -5,6 +5,7 @@
 و به‌صورت پیش‌نویس یا منتشرشده ثبت کرد.
 فهرست /products: نمایش/پنهان، قیمت، تخفیف، توضیح، برچسب، عکس، کپی و حذف.
 """
+import asyncio
 import logging
 import os
 import shutil
@@ -340,12 +341,7 @@ async def on_file(message: Message, state: FSMContext) -> None:
 
     # بررسی زیپ: باید باز شود و خراب نباشد
     try:
-        if not zipfile.is_zipfile(local):
-            raise ValueError("فایل زیپ معتبر نیست")
-        with zipfile.ZipFile(local) as zf:
-            if zf.testzip() is not None:
-                raise ValueError("فایل زیپ خراب است")
-            entries = len(zf.namelist())
+        entries = await asyncio.to_thread(_check_zip, local)  # خواندن کامل زیپ روی thread، نه event loop
     except ValueError as exc:
         shutil.rmtree(tmp, ignore_errors=True)
         await message.answer(f"⚠️ {exc}. یک فایل زیپ سالم بفرست.", reply_markup=_prompt_file()[1])
@@ -356,6 +352,16 @@ async def on_file(message: Message, state: FSMContext) -> None:
         file_size=local.stat().st_size, zip_entries=entries,
     )
     await _send_summary(message, state)
+
+
+def _check_zip(path: Path) -> int:
+    """زیپ باید باز شود و خراب نباشد؛ تعداد فایل‌ها را برمی‌گرداند."""
+    if not zipfile.is_zipfile(path):
+        raise ValueError("فایل زیپ معتبر نیست")
+    with zipfile.ZipFile(path) as zf:
+        if zf.testzip() is not None:
+            raise ValueError("فایل زیپ خراب است")
+        return len(zf.namelist())
 
 
 @router.message(AddProduct.file)
