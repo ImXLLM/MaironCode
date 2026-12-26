@@ -16,7 +16,7 @@ router = Router()
 
 try:
     client = AsyncOpenAI(api_key=OPENAI_API_KEY or "missing-api-key", base_url=OPENAI_BASE_URL)
-except Exception:
+except Exception:  # noqa: BLE001 - بدون کلید یا تنظیم بد، بات بالا بماند و AI غیرفعال شود
     client = None
 
 MAX_HISTORY = 20  # تعداد پیام‌های کاربر و دستیار که نگه داشته می‌شوند (به‌علاوه‌ی پرامپت سیستمی)
@@ -59,7 +59,7 @@ async def chat_handler(message: Message, state: FSMContext) -> None:
     try:
         resp = await client.chat.completions.create(model=OPENAI_MODEL, messages=history, temperature=0.7)
         answer = resp.choices[0].message.content or ""
-    except Exception:
+    except Exception:  # noqa: BLE001 - هر خطای مدل به کاربر گفته می‌شود و تاریخچه برمی‌گردد
         history.pop()
         await message.answer("⚠️ پاسخ از هوش مصنوعی گرفته نشد. دوباره تلاش کنید.")
         return

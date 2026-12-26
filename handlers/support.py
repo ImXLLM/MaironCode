@@ -69,5 +69,5 @@ async def cmd_reply(message: Message, command: CommandObject, bot: Bot) -> None:
     try:
         await bot.send_message(int(parts[0]), f"📞 پاسخ پشتیبانی:\n\n{parts[1]}")
         await message.answer("✅ ارسال شد.")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - خطای ارسال به خریدار به مالک نشان داده می‌شود
         await message.answer(f"⚠️ ارسال نشد: {exc}")

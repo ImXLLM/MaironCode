@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 
 from aiogram import Bot
@@ -68,10 +69,39 @@ async def deliver_paid(bot: Bot, now: int | None = None) -> int:
                 inv.delivered_at = now
                 inv.delivery_error = None
                 delivered += 1
-            except Exception as exc:  # خطا ثبت می‌شود و در تیک بعدی دوباره تلاش می‌شود
+            except Exception as exc:  # noqa: BLE001 - خطا ثبت می‌شود و در تیک بعدی دوباره تلاش می‌شود
                 inv.delivery_error = str(exc)[:500]
                 log.warning("delivery failed for invoice %s: %s", inv.id, exc)
+                if inv.delivery_attempts == MAX_DELIVERY_ATTEMPTS:
+                    # آخرین تلاش شکست خورد: خریدار پول داده و فایل نگرفته. مالک باید خبردار شود.
+                    await _alert_owner_undelivered(bot, inv, product, exc)
     return delivered
+
+
+async def _alert_owner_undelivered(bot: Bot, inv: Invoice, product: Product | None, exc: Exception) -> None:
+    """هشدار یک‌باره به مالک برای فاکتوری که پرداخت شده ولی تحویل نشده است."""
+    oid = owner_id()
+    if oid is None:
+        log.error("invoice %s undelivered and OWNER_TELEGRAM_ID is not set", inv.id)
+        return
+    name = product.name if product else "محصول حذف‌شده"
+    text = (
+        "🚨 تحویل خودکار ناموفق ماند\n"
+        f"فاکتور #{inv.id} · {name}\n"
+        f"آیدی خریدار: {inv.user_id}\n"
+        f"خطا: {str(exc)[:300]}\n\n"
+        f"پرداخت انجام شده است. بعد از رفع مشکل، فایل را دستی بفرستید "
+        f"یا خریدار با «📥 خریدهای من» دوباره دریافت کند."
+    )
+    try:
+        await bot.send_message(oid, text)
+    except Exception:
+        log.exception("could not alert owner about undelivered invoice %s", inv.id)
+
+
+def owner_id() -> int | None:
+    raw = os.getenv("OWNER_TELEGRAM_ID", "").strip()
+    return int(raw) if raw.isdigit() else None
 
 
 async def payment_tick(bot: Bot, nets: dict[str, Network]) -> dict:
@@ -80,7 +110,7 @@ async def payment_tick(bot: Bot, nets: dict[str, Network]) -> dict:
         rpc = RpcClient(net.rpc_url)
         try:
             report[key] = await settle_tick(net, rpc)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - یک شبکه‌ی خراب نباید بقیه‌ی شبکه‌ها را متوقف کند
             log.error("scan failed on %s: %s", key, exc)
             report[key] = {"error": str(exc)}
         finally:

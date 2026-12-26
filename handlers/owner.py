@@ -7,11 +7,9 @@
 """
 import logging
 import os
-import re
 import shutil
 import tempfile
 import zipfile
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from aiogram import F, Router
@@ -20,7 +18,6 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery,
-    InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
 )
@@ -30,6 +27,27 @@ from sqlalchemy.orm import selectinload
 from backup import run_backup_once
 from database import Category, OrderItem, Product, ProductImage, get_session
 from handlers.card import format_card, product_fields
+from handlers.owner_ui import (  # noqa: F401 - بازصادرات برای سازگاری
+    CANCEL,
+    LICENSES,
+    MAX_FILE_BYTES,
+    SKIP,
+    STEP_PREFIX,
+    TOTAL_STEPS,
+    _kb,
+    _parse_price,
+    _prompt_description,
+    _prompt_file,
+    _prompt_image,
+    _prompt_license,
+    _prompt_name,
+    _prompt_price,
+    _prompt_tags,
+    _prompt_version,
+    _step,
+    _summary,
+    _summary_kb,
+)
 from payments.catalog import ImageError, add_digital_product, store_image
 from payments.models import Invoice
 from payments.usdt import PaymentError, usdt_to_micro
@@ -37,10 +55,6 @@ from payments.usdt import PaymentError, usdt_to_micro
 router = Router()
 log = logging.getLogger("owner")
 
-MAX_FILE_BYTES = 20 * 1024 * 1024  # سقف دانلود بات تلگرام
-LICENSES = {"personal": "استفاده شخصی", "commercial": "استفاده تجاری"}
-TOTAL_STEPS = 7
-STEP_PREFIX = re.compile(r"^\d/\d — ")
 
 
 class AddProduct(StatesGroup):
@@ -66,14 +80,8 @@ class SetImage(StatesGroup):
 
 # ---------- ابزارها ----------
 
-def _kb(rows: list[list[tuple[str, str]]]) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=t, callback_data=d) for t, d in row] for row in rows
-    ])
 
 
-CANCEL = ("❌ لغو", "ap:cancel")
-SKIP = ("⏭ رد کردن", "ap:skip")
 
 
 def _is_owner(user_id: int | None) -> bool:
@@ -84,14 +92,6 @@ def _is_owner(user_id: int | None) -> bool:
 is_owner = _is_owner  # نام عمومی برای کیبوردها و منو
 
 
-def _parse_price(text: str) -> str | None:
-    try:
-        value = Decimal(text.strip().replace(",", "."))
-    except (InvalidOperation, ValueError):
-        return None
-    if not value.is_finite() or value <= 0:
-        return None
-    return format(value.normalize(), "f")
 
 
 async def _cleanup(state: FSMContext) -> None:
@@ -109,95 +109,28 @@ async def _cleanup_tmp_only(state: FSMContext) -> None:
         await state.update_data(tmp_dir=None)
 
 
-def _step(n: int, text: str) -> str:
-    return f"{n}/{TOTAL_STEPS} — {text}"
 
 
 # ---------- متن و دکمه‌ی هر مرحله ----------
 
-def _prompt_name():
-    return _step(1, "نام محصول را بنویس:"), _kb([[CANCEL]])
 
 
-def _prompt_price():
-    return (
-        _step(2, "قیمت به USDT؟ یکی از دکمه‌ها را بزن یا عدد بنویس (مثلاً 12.5)."),
-        _kb([
-            [("5", "ap:price:5"), ("10", "ap:price:10"), ("25", "ap:price:25")],
-            [("50", "ap:price:50"), ("100", "ap:price:100")],
-            [CANCEL],
-        ]),
-    )
 
 
-def _prompt_version():
-    return _step(3, "نسخه؟ بنویس یا یکی را انتخاب کن."), _kb([[("1.0.0", "ap:ver:1.0.0"), SKIP], [CANCEL]])
 
 
-def _prompt_description():
-    return _step(4, "توضیح کامل محصول را بنویس (چه چیزی داخل زیپ است و چه کاری انجام می‌دهد). این فیلد اجباری است."), _kb([[CANCEL]])
 
 
-def _prompt_license():
-    return (
-        _step(5, "نوع لایسنس؟"),
-        _kb([
-            [("استفاده شخصی", "ap:lic:personal"), ("استفاده تجاری", "ap:lic:commercial")],
-            [SKIP],
-            [CANCEL],
-        ]),
-    )
 
 
-def _prompt_image():
-    return (
-        _step(6, "عکس(ها) را بفرست. عکس اول کاور است و این فیلد اجباری است.\n"
-                 "📐 اندازه‌ی پیشنهادی: ۱۲۸۰×۷۲۰ پیکسل (نسبت ۱۶:۹، افقی).\n"
-                 "حداقل ضلع ۳۲۰ پیکسل و حداکثر ۱۰ مگابایت. بهتر است عکس را «فایل/Document» بفرستی تا تلگرام فشرده نکند.\n"
-                 "وقتی تمام شد ✅ تمام را بزن."),
-        _kb([[("✅ تمام", "ap:imgdone")], [CANCEL]]),
-    )
 
 
-def _prompt_tags():
-    return (
-        "🔖 برچسب‌ها را با کاما بنویس، مثلاً: پایتون, داشبورد, بات",
-        _kb([[SKIP], [CANCEL]]),
-    )
 
 
-def _prompt_file():
-    return _step(7, "فایل زیپ محصول را بفرست (حداکثر ۲۰ مگابایت)."), _kb([[CANCEL]])
 
 
-def _summary_kb() -> InlineKeyboardMarkup:
-    return _kb([
-        [("✏️ نام", "ap:edit:name"), ("💰 قیمت", "ap:edit:price")],
-        [("🏷 نسخه", "ap:edit:version"), ("📝 توضیح", "ap:edit:description")],
-        [("📜 لایسنس", "ap:edit:license"), ("🖼 عکس", "ap:edit:image")],
-        [("🗂 دسته", "ap:cat"), ("🔖 برچسب", "ap:edit:tags")],
-        [("👁 پیش‌نمایش", "ap:preview")],
-        [("✅ ثبت و منتشر", "ap:confirm:pub"), ("📝 ثبت پیش‌نویس", "ap:confirm:draft")],
-        [CANCEL],
-    ])
 
 
-def _summary(data: dict) -> str:
-    gallery = len(data.get("extra_file_ids") or [])
-    images = "ندارد" if not data.get("image_file_id") else f"دارد ✅ (گالری: {gallery} عکس اضافه)"
-    return (
-        "📋 خلاصه‌ی محصول:\n\n"
-        f"نام: {data['name']}\n"
-        f"قیمت: {data['price']} USDT\n"
-        f"نسخه: {data.get('version') or '—'}\n"
-        f"لایسنس: {data.get('license') or '—'}\n"
-        f"دسته: {data.get('category_name') or '—'}\n"
-        f"برچسب: {data.get('tags') or '—'}\n"
-        f"عکس: {images}\n"
-        f"توضیح: {data.get('description') or '—'}\n"
-        f"فایل: {data['file_name']} ({data['file_size'] // 1024} KB، {data.get('zip_entries', '?')} فایل داخل زیپ)\n\n"
-        "هر فیلد را می‌خواهی عوض کنی، دکمه‌ی همان را بزن. وقتی آماده بود، ثبت کن."
-    )
 
 
 async def _show(message: Message, state: FSMContext, prompt) -> None:
@@ -841,7 +774,7 @@ async def cmd_backup(message: Message) -> None:
     await message.answer("⏳ در حال ساخت بک‌آپ...")
     try:
         result = await run_backup_once(message.bot, message.from_user.id)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - خطای بک‌آپ باید به مالک نشان داده شود
         await message.answer(f"⚠️ بک‌آپ ناموفق بود: {exc}")
         return
     await message.answer(f"✅ بک‌آپ فرستاده شد ({result['parts']} فایل).")

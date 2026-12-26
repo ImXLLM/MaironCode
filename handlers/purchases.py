@@ -58,5 +58,5 @@ async def redeliver(cb: CallbackQuery) -> None:
     await cb.answer("در حال ارسال…")
     try:
         await _send_product(cb.bot, cb.from_user.id, product)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - خطای تحویل به خریدار نشان داده می‌شود
         await cb.message.answer(f"⚠️ ارسال فایل ناموفق بود: {exc}\nچند دقیقه دیگر دوباره امتحان کنید یا از پشتیبانی کمک بگیرید.")
