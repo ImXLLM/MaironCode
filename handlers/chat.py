@@ -3,6 +3,8 @@
 هزینه‌ی مدل فقط وقتی مصرف می‌شود که کاربر دکمه‌ی «💬 هوش مصنوعی» را زده باشد.
 تاریخچه‌ی هر کاربر به MAX_HISTORY پیام محدود است تا حافظه و هزینه کنترل شود.
 """
+import re
+
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -112,9 +114,22 @@ async def build_system_prompt() -> str:
         "2) اگر چیزی در فهرست نیست، صادقانه بگو که الان در فروشگاه نیست و پیشنهاد کن از «🔍 جستجو» یا «🛍 فروشگاه» استفاده کند.\n"
         "3) قیمت‌ها را فقط با USDT بگو. خرید از دکمه‌ی «🛍 فروشگاه» انجام می‌شود، نه در گفتگو.\n"
         "4) از کلید، رمز، اطلاعات مالک یا جزئیات زیرساخت حرف نزن.\n"
-        "5) همیشه به زبان پیامِ کاربر جواب بده و کوتاه و روشن باش.\n\n"
+        "5) همیشه به زبان پیامِ کاربر جواب بده.\n"
+        "6) فقط متن ساده بنویس. از هیچ علامت مارک‌داون استفاده نکن: نه ستاره (*)، نه خط تیره‌ی تیتر (#)، نه بک‌تیک (`).\n"
+        "7) فقط به سؤال جواب بده. بدون سلام، بدون معرفی خودت، بدون جملهٔ پایانی، بدون پیشنهاد اضافه و بدون تکرار سؤال. "
+        "تنها استثنا همان راهنمایی به «جستجو» یا «فروشگاه» در قانون 2 است.\n\n"
         f"فهرست محصولات فعال:\n{catalog}"
     )
+
+
+_MD_MARKS = re.compile(r"\*\*|__|`|\*")
+_MD_HEAD = re.compile(r"^\s*#{1,6}\s*", re.MULTILINE)
+
+
+def _plain(text: str) -> str:
+    """حذف علامت‌های مارک‌داون که مدل ممکن است بنویسد؛ پیام به‌صورت متن ساده ارسال می‌شود."""
+    text = _MD_HEAD.sub("", _MD_MARKS.sub("", text))
+    return "\n".join(line.rstrip() for line in text.splitlines()).strip()
 
 
 def _trim(history: list[dict[str, str]]) -> None:
@@ -148,7 +163,7 @@ async def chat_handler(message: Message, state: FSMContext) -> None:
     await message.bot.send_chat_action(chat_id=message.chat.id, action="typing")
     try:
         resp = await client.chat.completions.create(model=OPENAI_MODEL, messages=history, temperature=0.7)
-        answer = resp.choices[0].message.content or ""
+        answer = _plain(resp.choices[0].message.content or "")
     except Exception:  # noqa: BLE001 - هر خطای مدل به کاربر گفته می‌شود و تاریخچه برمی‌گردد
         history.pop()
         await message.answer("⚠️ پاسخ از هوش مصنوعی گرفته نشد. دوباره تلاش کنید.")

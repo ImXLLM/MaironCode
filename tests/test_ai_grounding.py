@@ -84,3 +84,14 @@ async def test_model_receives_fresh_catalog_before_answer(db, monkeypatch):
     system = captured["messages"][0]
     assert system["role"] == "system" and "قالب داشبورد" in system["content"]
     assert captured["messages"][-1] == {"role": "user", "content": "محصولاتتان چیست؟"}
+
+
+def test_plain_strips_markdown_and_keeps_text():
+    raw = "## عنوان\n**دژبان** — `1.4.0` و *نکته*\n__مهم__"
+    assert chat_mod._plain(raw) == "عنوان\nدژبان — 1.4.0 و نکته\nمهم"
+
+
+@pytest.mark.asyncio
+async def test_prompt_forbids_markdown_and_filler(db):
+    prompt = await chat_mod.build_system_prompt()
+    assert "بدون سلام" in prompt and "ستاره (*)" in prompt
