@@ -25,6 +25,7 @@ async def add_digital_product(
     version: Optional[str] = None,
     license_text: Optional[str] = None,
     storage_dir: str = DEFAULT_STORAGE_DIR,
+    image_file_id: Optional[str] = None,
 ) -> Product:
     name = (name or "").strip()
     if not name:
@@ -68,6 +69,7 @@ async def add_digital_product(
             file_size=size,
             version=version,
             license_text=license_text,
+            image_file_id=image_file_id,
         )
         s.add(product)
         await s.flush()

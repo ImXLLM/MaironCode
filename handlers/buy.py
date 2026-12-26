@@ -14,31 +14,38 @@ router = Router()
 NETWORK_TITLES = {"bsc": "BSC (BNB Smart Chain)"}
 
 
-@router.message(Command("shop"))
-async def cmd_shop(message: Message) -> None:
+async def send_digital_catalog(message: Message) -> None:
+    """فهرست محصولات دیجیتال: برای هر محصول، عکس + توضیح + قیمت (اگر عکس نداشته باشد، متن)."""
     nets = load_networks()
     if not nets:
         await message.answer("فروشگاه پرداخت فعال نیست.")
         return
     async with get_session() as s:
-        rows = (await s.execute(
-            select(Product).where(
-                Product.active.is_(True),
-                Product.product_type == "digital",
-                Product.price_usdt_micro.is_not(None),
-            ).order_by(Product.id)
-        )).scalars().all()
+        rows = (await s.execute(select(Product).where(
+            Product.active.is_(True),
+            Product.product_type == "digital",
+            Product.price_usdt_micro.is_not(None),
+        ).order_by(Product.id))).scalars().all()
     if not rows:
         await message.answer("هنوز محصولی برای فروش ثبت نشده است.")
         return
-    lines = []
     for p in rows:
         ver = f" · نسخه {p.version}" if p.version else ""
-        lines.append(f"{p.id}. {p.name}{ver} — {format_micro(p.price_usdt_micro)} USDT")
-    await message.answer(
-        "🛍 محصولات دیجیتال:\n\n" + "\n".join(lines)
-        + "\n\nبرای خرید: /buy شناسه  (مثلاً /buy 1)"
-    )
+        lic = f"\nلایسنس: {p.license_text}" if p.license_text else ""
+        desc = f"\n\n{p.description}" if p.description else ""
+        caption = (
+            f"🛍 {p.id}. {p.name}{ver}\n💰 {format_micro(p.price_usdt_micro)} USDT"
+            f"{lic}{desc}\n\nخرید: /buy {p.id}"
+        )
+        if p.image_file_id:
+            await message.answer_photo(photo=p.image_file_id, caption=caption[:1024])
+        else:
+            await message.answer(caption)
+
+
+@router.message(Command("shop"))
+async def cmd_shop(message: Message) -> None:
+    await send_digital_catalog(message)
 
 
 @router.message(Command("buy"))

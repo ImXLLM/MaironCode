@@ -87,6 +87,7 @@ class Product(Base):
     version = Column(String(20), nullable=True)
     license_text = Column(Text, nullable=True)
     long_description = Column(Text, nullable=True)
+    image_file_id = Column(String(255), nullable=True)   # شناسه‌ی عکس محصول در تلگرام
 
     category = relationship("Category", back_populates="products")
     order_items = relationship("OrderItem", back_populates="product")

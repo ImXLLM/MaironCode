@@ -90,8 +90,9 @@ async def btn_search(message: Message) -> None:
 
 @router.message(F.text == "📋محصولات")
 async def btn_products(message: Message) -> None:
-    _set_state(message.from_user.id, "products")
-    await _show_products(message)
+    # فروشگاه فعلی فقط دیجیتال است؛ همان فهرست /shop (با عکس و توضیح) را نشان بده
+    from handlers.buy import send_digital_catalog
+    await send_digital_catalog(message)
 
 
 @router.message(F.text == "🛒 سبد خرید")

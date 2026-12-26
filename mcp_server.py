@@ -41,6 +41,11 @@ def _product_dict(product: Product, category_name: Optional[str]) -> dict[str, A
         "stock": product.stock,
         "in_stock": (product.stock or 0) > 0,
         "category": category_name,
+        "product_type": product.product_type,
+        "price_usdt": (product.price_usdt_micro / 1_000_000) if product.price_usdt_micro else None,
+        "version": product.version,
+        "license": product.license_text,
+        "image_file_id": product.image_file_id,
     }
 
 

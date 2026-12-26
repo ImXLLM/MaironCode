@@ -1,7 +1,8 @@
 """افزودن محصول دیجیتال از داخل بات، با دکمه‌ها و مرحله‌به‌مرحله. فقط مالک.
 
-مراحل: نام ← قیمت ← نسخه ← توضیح ← لایسنس ← فایل زیپ ← تأیید.
+مراحل: نام ← قیمت ← نسخه ← توضیح ← لایسنس ← عکس ← فایل زیپ ← تأیید.
 شروع با /addproduct. هر مرحله دکمه‌ی «⏭ رد کردن» یا «❌ لغو» دارد.
+عکس محصول‌های قدیمی را با /setimage <شناسه> می‌توان اضافه کرد.
 """
 import os
 import shutil
@@ -10,12 +11,14 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from aiogram import F, Router
-from aiogram.filters import Command
+from aiogram.filters import Command, CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from sqlalchemy import select
 
 from backup import run_backup_once
+from database import Product, get_session
 from payments.catalog import add_digital_product
 from payments.usdt import PaymentError
 
@@ -23,6 +26,7 @@ router = Router()
 
 MAX_FILE_BYTES = 20 * 1024 * 1024  # سقف دانلود بات تلگرام
 LICENSES = {"personal": "استفاده شخصی", "commercial": "استفاده تجاری"}
+TOTAL_STEPS = 7
 
 
 class AddProduct(StatesGroup):
@@ -31,8 +35,13 @@ class AddProduct(StatesGroup):
     version = State()
     description = State()
     license = State()
+    image = State()
     file = State()
     confirm = State()
+
+
+class SetImage(StatesGroup):
+    waiting = State()
 
 
 # ---------- ابزارها ----------
@@ -70,13 +79,17 @@ async def _cleanup(state: FSMContext) -> None:
     await state.clear()
 
 
-def _prompt_name() -> tuple[str, InlineKeyboardMarkup]:
-    return "۱/۶ — نام محصول را بنویس:", _kb([[CANCEL]])
+def _step(n: int, text: str) -> str:
+    return f"{n}/{TOTAL_STEPS} — {text}"
 
 
-def _prompt_price() -> tuple[str, InlineKeyboardMarkup]:
+def _prompt_name():
+    return _step(1, "نام محصول را بنویس:"), _kb([[CANCEL]])
+
+
+def _prompt_price():
     return (
-        "۲/۶ — قیمت به USDT؟ یکی از دکمه‌ها را بزن یا عدد بنویس (مثلاً 12.5).",
+        _step(2, "قیمت به USDT؟ یکی از دکمه‌ها را بزن یا عدد بنویس (مثلاً 12.5)."),
         _kb([
             [("5", "ap:price:5"), ("10", "ap:price:10"), ("25", "ap:price:25")],
             [("50", "ap:price:50"), ("100", "ap:price:100")],
@@ -85,20 +98,17 @@ def _prompt_price() -> tuple[str, InlineKeyboardMarkup]:
     )
 
 
-def _prompt_version() -> tuple[str, InlineKeyboardMarkup]:
+def _prompt_version():
+    return _step(3, "نسخه؟ بنویس یا یکی را انتخاب کن."), _kb([[("1.0.0", "ap:ver:1.0.0"), SKIP], [CANCEL]])
+
+
+def _prompt_description():
+    return _step(4, "توضیح کامل محصول را بنویس (چه چیزی داخل زیپ است، چه کاری انجام می‌دهد)."), _kb([[SKIP], [CANCEL]])
+
+
+def _prompt_license():
     return (
-        "۳/۶ — نسخه؟ بنویس یا یکی را انتخاب کن.",
-        _kb([[("1.0.0", "ap:ver:1.0.0"), SKIP], [CANCEL]]),
-    )
-
-
-def _prompt_description() -> tuple[str, InlineKeyboardMarkup]:
-    return "۴/۶ — توضیح کامل محصول را بنویس.", _kb([[SKIP], [CANCEL]])
-
-
-def _prompt_license() -> tuple[str, InlineKeyboardMarkup]:
-    return (
-        "۵/۶ — نوع لایسنس؟",
+        _step(5, "نوع لایسنس؟"),
         _kb([
             [("استفاده شخصی", "ap:lic:personal"), ("استفاده تجاری", "ap:lic:commercial")],
             [SKIP],
@@ -107,8 +117,12 @@ def _prompt_license() -> tuple[str, InlineKeyboardMarkup]:
     )
 
 
-def _prompt_file() -> tuple[str, InlineKeyboardMarkup]:
-    return "۶/۶ — فایل زیپ محصول را بفرست (حداکثر ۲۰ مگابایت).", _kb([[CANCEL]])
+def _prompt_image():
+    return _step(6, "عکس محصول را بفرست (یک عکس واضح)."), _kb([[SKIP], [CANCEL]])
+
+
+def _prompt_file():
+    return _step(7, "فایل زیپ محصول را بفرست (حداکثر ۲۰ مگابایت)."), _kb([[CANCEL]])
 
 
 def _summary(data: dict) -> str:
@@ -118,13 +132,14 @@ def _summary(data: dict) -> str:
         f"قیمت: {data['price']} USDT\n"
         f"نسخه: {data.get('version') or '—'}\n"
         f"لایسنس: {data.get('license') or '—'}\n"
+        f"عکس: {'دارد ✅' if data.get('image_file_id') else 'ندارد'}\n"
         f"توضیح: {data.get('description') or '—'}\n"
         f"فایل: {data['file_name']} ({data['file_size'] // 1024} KB)\n\n"
         "ثبت شود؟"
     )
 
 
-async def _show(message: Message, state: FSMContext, prompt) -> None:
+async def _show(message: Message, prompt) -> None:
     text, markup = prompt
     await message.answer(text, reply_markup=markup)
 
@@ -138,7 +153,7 @@ async def cmd_addproduct(message: Message, state: FSMContext) -> None:
         return
     await _cleanup(state)
     await state.set_state(AddProduct.name)
-    await _show(message, state, _prompt_name())
+    await _show(message, _prompt_name())
 
 
 @router.message(Command("cancel"))
@@ -147,6 +162,40 @@ async def cmd_cancel(message: Message, state: FSMContext) -> None:
         return
     await _cleanup(state)
     await message.answer("لغو شد. برای شروع دوباره: /addproduct")
+
+
+@router.message(Command("setimage"))
+async def cmd_setimage(message: Message, command: CommandObject, state: FSMContext) -> None:
+    if not _is_owner(message.from_user.id if message.from_user else None):
+        await message.answer("این فرمان فقط برای مالک فروشگاه است.")
+        return
+    args = (command.args or "").strip()
+    if not args.isdigit():
+        await message.answer("فرمت: /setimage شناسه_محصول  (مثلاً /setimage 3)، بعد عکس را بفرست.")
+        return
+    async with get_session() as s:
+        product = await s.get(Product, int(args))
+    if product is None:
+        await message.answer("محصولی با این شناسه پیدا نشد.")
+        return
+    await _cleanup(state)
+    await state.update_data(setimage_product_id=product.id)
+    await state.set_state(SetImage.waiting)
+    await message.answer(f"عکس جدید برای «{product.name}» را بفرست. برای لغو: /cancel")
+
+
+@router.message(SetImage.waiting, F.photo)
+async def on_setimage_photo(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    async with get_session() as s:
+        product = await s.get(Product, data["setimage_product_id"])
+        if product is None:
+            await message.answer("محصول پیدا نشد.")
+        else:
+            product.image_file_id = message.photo[-1].file_id
+            await s.commit()
+            await message.answer(f"✅ عکس «{product.name}» ذخیره شد.")
+    await state.clear()
 
 
 # ---------- مراحل با متن ----------
@@ -159,7 +208,7 @@ async def on_name(message: Message, state: FSMContext) -> None:
         return
     await state.update_data(name=name)
     await state.set_state(AddProduct.price)
-    await _show(message, state, _prompt_price())
+    await _show(message, _prompt_price())
 
 
 @router.message(AddProduct.price, F.text)
@@ -173,8 +222,7 @@ async def on_price_text(message: Message, state: FSMContext) -> None:
 
 @router.message(AddProduct.version, F.text)
 async def on_version_text(message: Message, state: FSMContext) -> None:
-    version = message.text.strip()[:50] or None
-    await _set_version(message, state, version)
+    await _set_version(message, state, message.text.strip()[:50] or None)
 
 
 @router.message(AddProduct.description, F.text)
@@ -187,10 +235,20 @@ async def on_license_text(message: Message, state: FSMContext) -> None:
     await _set_license(message, state, message.text.strip()[:500] or None)
 
 
+@router.message(AddProduct.image, F.photo)
+async def on_image(message: Message, state: FSMContext) -> None:
+    await _set_image(message, state, message.photo[-1].file_id)
+
+
+@router.message(AddProduct.image, F.text)
+async def on_image_text(message: Message, state: FSMContext) -> None:
+    await message.answer("عکس بفرست، یا «⏭ رد کردن» را بزن.", reply_markup=_prompt_image()[1])
+
+
 @router.message(AddProduct.file)
 async def on_file_wrong(message: Message, state: FSMContext) -> None:
     if message.document is None:
-        await message.answer("فایل زیپ را بفرست، نه متن.", reply_markup=_prompt_file()[1])
+        await message.answer("فایل زیپ را بفرست، نه متن یا عکس.", reply_markup=_prompt_file()[1])
 
 
 # ---------- فایل ----------
@@ -221,30 +279,36 @@ async def _cleanup_tmp_only(state: FSMContext) -> None:
         shutil.rmtree(data["tmp_dir"], ignore_errors=True)
 
 
-# ---------- مراحل با دکمه ----------
+# ---------- انتقال بین مراحل ----------
 
 async def _set_price(message: Message, state: FSMContext, price: str) -> None:
     await state.update_data(price=price)
     await state.set_state(AddProduct.version)
-    await _show(message, state, _prompt_version())
+    await _show(message, _prompt_version())
 
 
 async def _set_version(message: Message, state: FSMContext, version: str | None) -> None:
     await state.update_data(version=version)
     await state.set_state(AddProduct.description)
-    await _show(message, state, _prompt_description())
+    await _show(message, _prompt_description())
 
 
 async def _set_description(message: Message, state: FSMContext, description: str | None) -> None:
     await state.update_data(description=description or "")
     await state.set_state(AddProduct.license)
-    await _show(message, state, _prompt_license())
+    await _show(message, _prompt_license())
 
 
 async def _set_license(message: Message, state: FSMContext, license_text: str | None) -> None:
     await state.update_data(license=license_text)
+    await state.set_state(AddProduct.image)
+    await _show(message, _prompt_image())
+
+
+async def _set_image(message: Message, state: FSMContext, file_id: str | None) -> None:
+    await state.update_data(image_file_id=file_id)
     await state.set_state(AddProduct.file)
-    await _show(message, state, _prompt_file())
+    await _show(message, _prompt_file())
 
 
 @router.callback_query(F.data.startswith("ap:"))
@@ -287,6 +351,8 @@ async def on_callback(cb: CallbackQuery, state: FSMContext) -> None:
             await _set_description(msg, state, None)
         elif current == AddProduct.license.state:
             await _set_license(msg, state, None)
+        elif current == AddProduct.image.state:
+            await _set_image(msg, state, None)
         else:
             await msg.answer("این مرحله رد کردن ندارد.")
     else:
@@ -303,6 +369,7 @@ async def _confirm(message: Message, state: FSMContext) -> None:
             description=data.get("description") or "",
             version=data.get("version"),
             license_text=data.get("license"),
+            image_file_id=data.get("image_file_id"),
         )
     except PaymentError as exc:
         await message.answer(f"⚠️ ثبت نشد: {exc}\nاز /addproduct دوباره شروع کن.")

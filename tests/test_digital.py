@@ -362,6 +362,7 @@ async def test_full_wizard_with_buttons_creates_product(db, tmp_path, monkeypatc
     await owner_mod.on_callback(_cb("ap:ver:1.0.0"), st)
     await owner_mod.on_description_text(_msg("قالب کامل"), st)
     await owner_mod.on_callback(_cb("ap:lic:personal"), st)
+    await owner_mod.on_callback(_cb("ap:skip"), st)  # عکس
 
     doc_msg = _msg(document=_doc())
     doc_msg.bot.download = AsyncMock(side_effect=_download)
@@ -387,6 +388,7 @@ async def test_skip_buttons_leave_optional_fields_empty(db, tmp_path, monkeypatc
     await owner_mod.on_callback(_cb("ap:skip"), st)   # نسخه
     await owner_mod.on_callback(_cb("ap:skip"), st)   # توضیح
     await owner_mod.on_callback(_cb("ap:skip"), st)   # لایسنس
+    await owner_mod.on_callback(_cb("ap:skip"), st)   # عکس
     doc_msg = _msg(document=_doc())
     doc_msg.bot.download = AsyncMock(side_effect=_download)
     await owner_mod.on_file(doc_msg, st)
@@ -459,9 +461,8 @@ async def test_oversized_file_is_refused(db, monkeypatch):
     await owner_mod.cmd_addproduct(_msg("/addproduct"), st)
     await owner_mod.on_name(_msg("x"), st)
     await owner_mod.on_callback(_cb("ap:price:5"), st)
-    await owner_mod.on_callback(_cb("ap:skip"), st)
-    await owner_mod.on_callback(_cb("ap:skip"), st)
-    await owner_mod.on_callback(_cb("ap:skip"), st)
+    for _ in range(4):  # نسخه، توضیح، لایسنس، عکس
+        await owner_mod.on_callback(_cb("ap:skip"), st)
     m = _msg(document=_doc(size=30 * 1024 * 1024))
     await owner_mod.on_file(m, st)
     assert "۲۰ مگابایت" in m.answer.await_args.args[0]
@@ -573,3 +574,103 @@ async def test_backup_command_is_owner_only(db, monkeypatch):
     m.bot = MagicMock()
     await own.cmd_backup(m)
     assert "فقط برای مالک" in m.answer.await_args.args[0]
+
+
+# ---------- عکس محصول ----------
+
+def _photo_msg(file_id: str, user_id: int = OWNER):
+    m = _msg(user_id=user_id)
+    small, big = MagicMock(), MagicMock()
+    small.file_id, big.file_id = "small-id", file_id
+    m.photo = [small, big]
+    return m
+
+
+async def test_wizard_stores_photo_file_id(db, tmp_path, monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    _use_tmp_storage(monkeypatch, tmp_path)
+    st = _state()
+    await owner_mod.cmd_addproduct(_msg("/addproduct"), st)
+    await owner_mod.on_name(_msg("با عکس"), st)
+    await owner_mod.on_callback(_cb("ap:price:10"), st)
+    await owner_mod.on_callback(_cb("ap:skip"), st)
+    await owner_mod.on_callback(_cb("ap:skip"), st)
+    await owner_mod.on_callback(_cb("ap:skip"), st)
+    await owner_mod.on_image(_photo_msg("PHOTO-ID"), st)
+    assert await st.get_state() == owner_mod.AddProduct.file.state
+    doc_msg = _msg(document=_doc())
+    doc_msg.bot.download = AsyncMock(side_effect=_download)
+    await owner_mod.on_file(doc_msg, st)
+    await owner_mod.on_callback(_cb("ap:confirm"), st)
+    async with database.async_session() as s:
+        p = (await s.execute(select(Product))).scalars().one()
+    assert p.image_file_id == "PHOTO-ID"
+
+
+async def test_image_text_gets_reminder(db, monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    st = _state()
+    await owner_mod.cmd_addproduct(_msg("/addproduct"), st)
+    await owner_mod.on_name(_msg("x"), st)
+    await owner_mod.on_callback(_cb("ap:price:5"), st)
+    await owner_mod.on_callback(_cb("ap:skip"), st)
+    await owner_mod.on_callback(_cb("ap:skip"), st)
+    await owner_mod.on_callback(_cb("ap:skip"), st)
+    m = _msg("نه عکس")
+    await owner_mod.on_image_text(m, st)
+    assert "عکس بفرست" in m.answer.await_args.args[0]
+    assert await st.get_state() == owner_mod.AddProduct.image.state
+
+
+async def test_setimage_updates_existing_product(db, monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    async with database.async_session() as s:
+        p = Product(name="قدیمی", description="", price=5, currency="USDT", stock=0,
+                    active=True, product_type="digital", price_usdt_micro=5_000_000)
+        s.add(p)
+        await s.commit()
+        pid = p.id
+    st = _state()
+    from aiogram.filters import CommandObject
+    await owner_mod.cmd_setimage(_msg(f"/setimage {pid}"), CommandObject(prefix="/", command="setimage", args=str(pid)), st)
+    assert await st.get_state() == owner_mod.SetImage.waiting.state
+    await owner_mod.on_setimage_photo(_photo_msg("NEW-IMG"), st)
+    async with database.async_session() as s:
+        assert (await s.get(Product, pid)).image_file_id == "NEW-IMG"
+    assert await st.get_state() is None
+
+
+async def test_shop_sends_photo_when_available(db, monkeypatch):
+    monkeypatch.setattr(buy_mod, "load_networks", lambda: {"bsc": BSC})
+    async with database.async_session() as s:
+        s.add(Product(name="با عکس", description="توضیح کامل", price=5, currency="USDT", stock=0,
+                      active=True, product_type="digital", price_usdt_micro=5_000_000,
+                      version="2.0", image_file_id="IMG-1"))
+        s.add(Product(name="بی‌عکس", description="", price=7, currency="USDT", stock=0,
+                      active=True, product_type="digital", price_usdt_micro=7_000_000))
+        await s.commit()
+    m = _msg("/shop")
+    m.answer_photo = AsyncMock()
+    await buy_mod.cmd_shop(m)
+    m.answer_photo.assert_awaited_once()
+    assert m.answer_photo.await_args.kwargs["photo"] == "IMG-1"
+    caption = m.answer_photo.await_args.kwargs["caption"]
+    assert "توضیح کامل" in caption and "5" in caption and "/buy" in caption
+    assert m.answer.await_count == 1  # محصول بی‌عکس به‌صورت متن
+
+
+async def test_mcp_exposes_image_and_fields(db):
+    import mcp_server
+    async with database.async_session() as s:
+        p = Product(name="MCP", description="کامل", price=5, currency="USDT", stock=0,
+                    active=True, product_type="digital", price_usdt_micro=5_000_000,
+                    version="1.1", license_text="شخصی", image_file_id="IMG-M")
+        s.add(p)
+        await s.commit()
+        pid = p.id
+    async with database.async_session() as s:
+        row = await s.get(Product, pid)
+        d = mcp_server._product_dict(row, None)
+    assert d["image_file_id"] == "IMG-M"
+    assert d["price_usdt"] == 5.0 and d["version"] == "1.1" and d["license"] == "شخصی"
+    assert d["description"] == "کامل"
