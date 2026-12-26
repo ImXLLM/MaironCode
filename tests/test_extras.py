@@ -65,11 +65,12 @@ def test_buyer_menu_has_purchases_and_support(owner_env):
 
 
 def test_owner_menu_has_sales(owner_env):
-    assert kb.BTN_SALES in _texts(kb.main_menu_keyboard(OWNER))
+    assert kb.BTN_PANEL in _texts(kb.main_menu_keyboard(OWNER))
+    assert kb.BTN_SALES in _texts(kb.panel_keyboard())
 
 
 @pytest.mark.asyncio
-async def test_support_forwards_to_owner_and_clears(owner_env):
+async def test_support_forwards_to_owner_and_clears(db, owner_env):
     st = _state()
     await support.start_support(_msg(kb.BTN_SUPPORT), st)
     assert await st.get_state() == kb.Support.waiting.state
@@ -91,7 +92,7 @@ async def test_support_cancel_with_back_button(owner_env):
 
 
 @pytest.mark.asyncio
-async def test_reply_only_for_owner(owner_env):
+async def test_reply_only_for_owner(db, owner_env):
     cmd = MagicMock(args=f"{BUYER} سلام")
     bot = MagicMock(send_message=AsyncMock())
     intruder = _msg()

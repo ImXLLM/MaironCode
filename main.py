@@ -13,7 +13,7 @@ from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefaul
 from backup import run_backup_loop
 from config import BOT_TOKEN
 from database import init_db
-from handlers import buy, chat, menu, owner, purchases, sales, support
+from handlers import buy, chat, menu, owner, panel, purchases, sales, support
 from payments.worker import run_payment_loop
 
 # لاگ‌گیری برای مشاهده بهتر رویدادها (مفید در اجرای واقعی و دیباگ)
@@ -30,6 +30,7 @@ dp = Dispatcher()
 # پاسخ راهنما آخر (هر متنی که جای دیگری گرفته نشد).
 dp.include_router(menu.router)
 dp.include_router(owner.router)
+dp.include_router(panel.router)
 dp.include_router(support.router)
 dp.include_router(purchases.router)
 dp.include_router(sales.router)
@@ -47,6 +48,7 @@ OWNER_COMMANDS = BUYER_COMMANDS + [
     BotCommand(command="addproduct", description="افزودن محصول"),
     BotCommand(command="products", description="مدیریت محصولات"),
     BotCommand(command="sales", description="گزارش فروش"),
+    BotCommand(command="panel", description="پنل مدیریت"),
     BotCommand(command="reply", description="جواب به پشتیبانی"),
     BotCommand(command="backup", description="بک‌آپ الان"),
     BotCommand(command="cancel", description="لغو فرم جاری"),

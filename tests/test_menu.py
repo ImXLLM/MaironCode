@@ -21,12 +21,23 @@ def test_buyer_menu_has_no_owner_buttons(monkeypatch):
         assert owner_btn not in texts
 
 
-def test_owner_menu_shows_owner_buttons(monkeypatch):
+def test_owner_menu_shows_only_panel_button(monkeypatch):
     monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
     texts = _texts(kb.main_menu_keyboard(user_id=OWNER))
-    for owner_btn in kb.OWNER_BUTTONS:
-        assert owner_btn in texts
+    assert kb.BTN_PANEL in texts
     assert kb.BTN_AI in texts
+    for owner_btn in kb.OWNER_BUTTONS:
+        if owner_btn != kb.BTN_PANEL:
+            assert owner_btn not in texts  # مدیریت به پنل منتقل شده است
+
+
+def test_panel_holds_all_owner_actions(monkeypatch):
+    monkeypatch.setenv("OWNER_TELEGRAM_ID", str(OWNER))
+    texts = _texts(kb.panel_keyboard())
+    for owner_btn in kb.OWNER_BUTTONS:
+        if owner_btn != kb.BTN_PANEL:
+            assert owner_btn in texts
+    assert kb.BTN_BACK in texts
 
 
 def test_menu_rows_are_compact(monkeypatch):

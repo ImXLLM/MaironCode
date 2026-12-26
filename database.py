@@ -194,6 +194,29 @@ async def _widen_telegram_id_columns(conn) -> None:
             await conn.execute(text(f"ALTER TABLE {table} ALTER COLUMN {column} TYPE BIGINT"))
 
 
+class SupportTicket(Base):
+    """تیکت پشتیبانی: هر گفتگوی خریدار با مالک یک تیکت است تا تاریخچه‌اش یکجا باشد."""
+    __tablename__ = "support_tickets"
+
+    id: int = Column(Integer, primary_key=True, autoincrement=True)
+    user_id: int = Column(BigInteger, nullable=False, index=True)   # آیدی تلگرام خریدار
+    user_name: str = Column(String(200), nullable=False, default="-")
+    username: str | None = Column(String(64), nullable=True)
+    status: str = Column(String(10), nullable=False, default="OPEN", index=True)  # OPEN / ANSWERED / CLOSED
+    created_at: int = Column(BigInteger, nullable=False)
+    updated_at: int = Column(BigInteger, nullable=False, index=True)
+
+
+class SupportMessage(Base):
+    __tablename__ = "support_messages"
+
+    id: int = Column(Integer, primary_key=True, autoincrement=True)
+    ticket_id: int = Column(ForeignKey("support_tickets.id"), nullable=False, index=True)
+    sender: str = Column(String(6), nullable=False)                 # buyer / owner
+    text: str = Column(Text, nullable=False)
+    created_at: int = Column(BigInteger, nullable=False)
+
+
 async def init_db() -> None:
     """ساخت جدول‌ها و افزودن ستون‌های جدید به جدول‌های قدیمی."""
     import payments.models  # noqa: F401  (ثبت جدول‌های پرداخت)

@@ -27,13 +27,22 @@ BTN_ADD = "➕ افزودن محصول"
 BTN_PRODUCTS = "📦 مدیریت محصولات"
 BTN_BACKUP = "💾 بک‌آپ الان"
 BTN_SALES = "📊 گزارش فروش"
+BTN_PANEL = "🛠 پنل مدیریت"
+BTN_TICKETS = "🎫 تیکت‌های باز"
+BTN_LOOKUP = "👤 جستجوی خریدار"
 
-OWNER_BUTTONS = (BTN_ADD, BTN_PRODUCTS, BTN_SALES, BTN_BACKUP)
+# همه‌ی دکمه‌های مالک؛ خریدار هیچ‌کدام را نمی‌بیند
+OWNER_BUTTONS = (BTN_PANEL, BTN_ADD, BTN_PRODUCTS, BTN_SALES, BTN_BACKUP, BTN_TICKETS, BTN_LOOKUP)
 
 
 class AiChat(StatesGroup):
     """کاربر در حالت گفتگو با هوش مصنوعی است؛ فقط در این حالت متن‌ها به مدل می‌روند."""
     active = State()
+
+
+class Lookup(StatesGroup):
+    """مالک آیدی خریدار را می‌فرستد تا وضعیتش را ببیند."""
+    waiting = State()
 
 
 class Support(StatesGroup):
@@ -59,8 +68,18 @@ def main_menu_keyboard(user_id: int | None) -> ReplyKeyboardMarkup:
         [_btn(BTN_AI, STYLE_HELP), _btn(BTN_HELP, STYLE_HELP)],
     ]
     if is_owner(user_id):
-        rows.insert(0, [_btn(BTN_ADD, STYLE_HELP), _btn(BTN_PRODUCTS, STYLE_BROWSE)])
-        rows.insert(1, [_btn(BTN_SALES, STYLE_BROWSE), _btn(BTN_BACKUP)])
+        rows.insert(0, [_btn(BTN_PANEL, STYLE_BROWSE)])
+    return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
+
+
+def panel_keyboard() -> ReplyKeyboardMarkup:
+    """پنل مدیریت مالک: همه‌ی کارهای مدیریتی اینجا هستند."""
+    rows = [
+        [_btn(BTN_ADD, STYLE_HELP), _btn(BTN_PRODUCTS, STYLE_BROWSE)],
+        [_btn(BTN_TICKETS, STYLE_SUPPORT), _btn(BTN_LOOKUP, STYLE_BROWSE)],
+        [_btn(BTN_SALES, STYLE_BROWSE), _btn(BTN_BACKUP)],
+        [_btn(BTN_BACK, STYLE_SUPPORT)],
+    ]
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
