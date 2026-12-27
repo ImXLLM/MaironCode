@@ -1,7 +1,8 @@
 """خریدهای من: فهرست خریدهای تأییدشده و دریافت دوباره‌ی فایل (فقط برای همان خریدار)."""
 from aiogram import F, Router
-from aiogram.filters import Command
+from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -110,3 +111,119 @@ async def on_feedback(cb: CallbackQuery) -> None:
             "متأسفیم که تجربه خوبی نداشتید. برای رفع مشکل، از دکمه «📞 پشتیبانی» در منوی اصلی پیام دهید؛ "
             "فایل خریداری‌شده هم همیشه در «📥 خریدهای من» در دسترس است."
         )
+
+
+class Testimonial(StatesGroup):
+    """خریدار در حال نوشتن نظر کوتاه درباره خریدش است (از پیگیری ۷۲ ساعته)."""
+
+    waiting = State()
+
+
+GUIDE_STATIC = (
+    "❓ باز کردن و شروع استفاده:\n"
+    "۱) فایل با پسوند .zip را دانلود و روی گوشی در بخش «دانلودها» پیدا کنید.\n"
+    "۲) ویندوز: روی فایل راست‌کلیک ← Extract All. اندروید: فایل‌منیجر ← گزینه «استخراج» (Extract). "
+    "آیفون: در Files روی فایل بزنید و نگه دارید ← Unzip.\n"
+    "۳) اگر فایل راهنما (README) داخل بسته هست، اول آن را باز کنید؛ قدم‌های نصب همان‌جا نوشته شده.\n"
+    "هنوز به مشکل خوردید؟ از «📞 پشتیبانی» در منوی اصلی پیام دهید."
+)
+
+
+async def _owned_paid_invoice(user_id: int, inv_id: int) -> tuple[Invoice, Product | None] | None:
+    async with get_session() as s:
+        inv = await s.get(Invoice, inv_id)
+        if inv is None or inv.user_id != user_id or inv.status != "PAID":
+            return None
+        product = await s.get(Product, inv.product_id) if inv.product_id else None
+    return inv, product
+
+
+@router.callback_query(F.data.startswith("guide:"))
+async def on_guide(cb: CallbackQuery) -> None:
+    """راهنمای اولین استفاده: متن ثابت + README واقعی همان محصول اگر داخل ZIP بوده باشد."""
+    raw = (cb.data or "").split(":", 1)[1] if ":" in (cb.data or "") else ""
+    if not raw.isdigit():
+        await cb.answer("درخواست نامعتبر است.", show_alert=True)
+        return
+    found = await _owned_paid_invoice(cb.from_user.id, int(raw))
+    if found is None:
+        await cb.answer("این خرید پیدا نشد.", show_alert=True)
+        return
+    inv, product = found
+    await cb.answer()
+    async with get_session() as s:
+        s.add(AnalyticsEvent(user_id=cb.from_user.id, event_name="guide_opened",
+                             product_id=inv.product_id, invoice_id=inv.id, detail="", created_at=now_ts()))
+        await s.commit()
+    text = GUIDE_STATIC
+    readme = (product.readme_content or "").strip() if product else ""
+    if readme:
+        text += f"\n\n📖 راهنمای داخل خودِ فایل:\n{readme[:2500]}"
+    await cb.message.answer(text[:4000])
+
+
+@router.callback_query(F.data.startswith("tm:"))
+async def on_testimonial_start(cb: CallbackQuery, state: FSMContext) -> None:
+    raw = (cb.data or "").split(":", 1)[1] if ":" in (cb.data or "") else ""
+    if not raw.isdigit():
+        await cb.answer("درخواست نامعتبر است.", show_alert=True)
+        return
+    inv_id = int(raw)
+    found = await _owned_paid_invoice(cb.from_user.id, inv_id)
+    if found is None:
+        await cb.answer("این خرید پیدا نشد.", show_alert=True)
+        return
+    await cb.answer()
+    await state.set_state(Testimonial.waiting)
+    await state.update_data(testimonial_invoice_id=inv_id)
+    await cb.message.answer("✍️ نظر کوتاه‌تان را بنویسید (چند جمله کافی است). برای لغو /cancel.")
+
+
+@router.message(StateFilter(Testimonial.waiting), F.text)
+async def on_testimonial_text(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    inv_id = data.get("testimonial_invoice_id")
+    if not isinstance(inv_id, int):
+        await state.clear()
+        return
+    found = await _owned_paid_invoice(message.from_user.id, inv_id)
+    await state.clear()
+    if found is None:
+        await message.answer("این خرید پیدا نشد.")
+        return
+    inv, _product = found
+    text = " ".join((message.text or "").split())[:200]
+    if not text:
+        return
+    async with get_session() as s:
+        s.add(AnalyticsEvent(user_id=message.from_user.id, event_name="testimonial",
+                             product_id=inv.product_id, invoice_id=inv_id,
+                             detail=text, created_at=now_ts()))
+        await s.commit()
+    await message.answer(
+        "ممنون از نظرتان 🌿\nآیا اجازه می‌دهید این نظر به‌صورت ناشناس در معرفی محصول نمایش داده شود؟",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ بله، اجازه می‌دهم", callback_data=f"tmok:{inv_id}"),
+            InlineKeyboardButton(text="❌ نه، فقط برای فروشگاه", callback_data=f"tmno:{inv_id}"),
+        ]]),
+    )
+
+
+@router.callback_query(F.data.startswith("tmok:") | F.data.startswith("tmno:"))
+async def on_testimonial_consent(cb: CallbackQuery) -> None:
+    parts = (cb.data or "").split(":", 1)
+    if len(parts) != 2 or not parts[1].isdigit():
+        await cb.answer("درخواست نامعتبر است.", show_alert=True)
+        return
+    inv_id = int(parts[1])
+    found = await _owned_paid_invoice(cb.from_user.id, inv_id)
+    if found is None:
+        await cb.answer("این خرید پیدا نشد.", show_alert=True)
+        return
+    inv, _product = found
+    async with get_session() as s:
+        s.add(AnalyticsEvent(user_id=cb.from_user.id, event_name="testimonial_consent",
+                             product_id=inv.product_id, invoice_id=inv_id,
+                             detail="yes" if parts[0] == "tmok" else "no", created_at=now_ts()))
+        await s.commit()
+    await cb.answer("ثبت شد؛ ممنون از همراهی‌تان 🌿", show_alert=True)

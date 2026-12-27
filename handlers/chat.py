@@ -12,7 +12,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from openai import AsyncOpenAI
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.dialects import postgresql, sqlite as sqlite_dialect
@@ -276,6 +276,9 @@ async def build_system_prompt(product_id: int | None = None) -> str:
                 focus += f"\n- توضیح: {desc}"
             if long_desc and long_desc != desc:
                 focus += f"\n- توضیح کامل: {long_desc}"
+            readme = " ".join((getattr(product, "readme_content", None) or "").split())[:1200]
+            if readme:
+                focus += f"\n- متن راهنمای داخل فایل (README): {readme}"
             focus += "\nبه سؤال‌های او درباره همین محصول دقیق جواب بده؛ اگر سؤال عمومی فروشگاه بود طبق قوانین بالا جواب بده."
             text += focus
     return text
@@ -364,6 +367,54 @@ async def chat_handler(message: Message, state: FSMContext) -> None:
     _trim(history)
     for part in _split(answer):
         await message.answer(part, reply_markup=ai_keyboard())
+    if _looks_frustrated(message.text or "") and _handoff_allowed(message.from_user.id):
+        await message.answer(
+            "به نظر می‌رسد موضوع نیاز به بررسی دقیق‌تر توسط انسان دارد. "
+            "اگر بخواهید، همین‌جا تیکت پشتیبانی باز می‌کنم تا مالک شخصاً پاسخ بدهد:",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="🧑‍💻 وصل به پشتیبانی انسانی", callback_data="ai2t:"),
+            ]]),
+        )
+
+
+# عبارت‌های روشنِ نارضایتی؛ فقط برای پیشنهاد تیکت انسانی (هزینه مدل صفر، حداکثر یک پیشنهاد در ساعت)
+_FRUSTRATED = ("کلاهبردار", "کلاهبرداری", "دزدی", "پولم", "پول من", "برگردون", "برگردان",
+               "شکایت می‌کنم", "شکایت کنم", "افتضاح", "مسخره", "پشیمان")
+_LAST_HANDOFF: dict[int, int] = {}
+
+
+def _looks_frustrated(text: str) -> bool:
+    lowered = (text or "").lower()
+    return any(word in lowered for word in _FRUSTRATED)
+
+
+def _handoff_allowed(user_id: int) -> bool:
+    now = now_ts()
+    if now - _LAST_HANDOFF.get(user_id, 0) < 3600:
+        return False
+    _LAST_HANDOFF[user_id] = now
+    _bound(_LAST_HANDOFF)
+    return True
+
+
+@router.callback_query(F.data == "ai2t:")
+async def on_ai_handoff(cb: CallbackQuery, state: FSMContext) -> None:
+    """هندآف از چت AI به تیکت انسانی با همان مسیر عادی پشتیبانی (ثبت + خبر مالک)."""
+    from handlers.keyboards import Support
+    from handlers.support import record_buyer_message
+
+    user = cb.from_user
+    await cb.answer()
+    await record_buyer_message(
+        user.id, getattr(user, "first_name", "") or "خریدار",
+        getattr(user, "username", None),
+        "از دستیار هوشمند: «نیاز به بررسی انسانی دارم»",
+    )
+    await state.set_state(Support.waiting)
+    await cb.message.answer(
+        "✅ تیکت شما ثبت شد و مالک خبر شد.\n"
+        "پیام بعدی‌تان را همین‌جا بنویسید تا برای مالک ارسال شود."
+    )
 
 
 @router.message(F.text)

@@ -348,6 +348,8 @@ def _invoice_text(product: Product, inv, net, token) -> str:
         f"⏳ مهلت پرداخت تا {fmt_local(inv.expires_at, with_zone=True)} ({fmt_remaining(inv.expires_at - now_ts())} مانده)\n\n"
         "بعد از پرداخت، دکمه‌ی «📤 ارسال هش تراکنش» را بزنید و هش (TxHash) را بفرستید.\n"
         "فایل بعد از تأیید شبکه برایتان ارسال می‌شود.\n"
+        "⚠️ پرداخت رمزارزی برگشت‌ناپذیر است؛ قبل از ارسال، آدرس و شبکه BSC را دقیق بررسی کنید. "
+        "اگر فایل دریافتی مشکل فنی داشت، پشتیبانی آن را اصلاح یا جایگزین می‌کند.\n"
         "اگر پرداخت اشتباه انجام شد، «🆘 مشکل دارم» را بزنید و کد پیگیری بگیرید."
     )
 
@@ -413,12 +415,24 @@ async def on_tx_hash(message: Message, state: FSMContext) -> None:
         await state.clear()
         await record_analytics_event(message.from_user.id, "tx_submitted", invoice_id=data.get("invoice_id"),
                                      detail=f"conf={outcome.confirmations or '?'}")
+    elif outcome.state == "underpaid":
+        await state.clear()
+        await record_analytics_event(message.from_user.id, "tx_underpaid", invoice_id=data.get("invoice_id"),
+                                     detail=f"conf={outcome.confirmations or '?'}")
     elif outcome.state == "pending":
         await record_analytics_event(message.from_user.id, "tx_pending", invoice_id=data.get("invoice_id"))
-    sent = await message.answer(outcome.message)
-    if outcome.state == "detected":
+    reply_markup = _underpaid_keyboard(int(data["invoice_id"])) if outcome.state == "underpaid" else None
+    sent = await message.answer(outcome.message, reply_markup=reply_markup)
+    if outcome.state in ("detected", "underpaid"):
         # پیام وضعیت را ذخیره کن تا ورکر همان پیام را زنده با شمارش تأییدها ویرایش کند.
         await _store_status_message(int(data["invoice_id"]), getattr(sent, "message_id", None))
+
+
+def _underpaid_keyboard(invoice_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🔄 بررسی مجدد وضعیت", callback_data=f"pay:{invoice_id}")],
+        [InlineKeyboardButton(text="🆘 گفتگو با پشتیبانی", callback_data=f"iss:{invoice_id}")],
+    ])
 
 
 async def _store_status_message(invoice_id: int, message_id: int | None) -> None:
@@ -428,7 +442,7 @@ async def _store_status_message(invoice_id: int, message_id: int | None) -> None
     try:
         async with get_session() as s:
             inv = await s.get(Invoice, invoice_id)
-            if inv is not None and inv.status == "DETECTED":
+            if inv is not None and inv.status in ("DETECTED", "UNDERPAID"):
                 inv.status_message_id = int(message_id)
                 await s.commit()
     except Exception:  # noqa: BLE001 - ویرایش زنده قابلیت اضافه است، مسیر اصلی پرداخت نیست

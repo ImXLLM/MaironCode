@@ -21,6 +21,8 @@ class Invoice(Base):
     status = Column(String(12), nullable=False, default="PENDING", index=True)
     tx_hash = Column(String(66), nullable=True)
     block_number = Column(BigInteger, nullable=True)
+    # پرداخت ناقص (UNDERPAID): مهلت یادآوری بررسی دستی مالک؛ بعد از آن فقط یادآوری تکرار می‌شود، فاکتور خودکار رد نمی‌شود.
+    underpaid_expires_at = Column(BigInteger, nullable=True)
     # پیام «در انتظار تأیید» (پیام خودِ بات در چت خریدار) که بعد از ثبت هش ذخیره می‌شود؛
     # ورکر همان را زنده با شمارش تأییدها ویرایش می‌کند و در PAID پاکش می‌کند. NULL = بدون پیام وضعیت.
     status_message_id = Column(BigInteger, nullable=True)

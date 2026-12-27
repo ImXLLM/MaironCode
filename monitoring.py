@@ -27,10 +27,10 @@ import logging
 import os
 from types import SimpleNamespace
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from backup import DB_HEARTBEAT, DEFAULT_INTERVAL, FULL_DEFAULT_INTERVAL, FULL_HEARTBEAT
-from database import get_session
+from database import AnalyticsEvent, SupportTicket, get_session
 from payments import health
 from payments.models import WorkerHeartbeat
 from payments.networks import load_networks
@@ -74,6 +74,12 @@ class Watchdog:
         self.full_stale = _env_int("MONITOR_FULL_BACKUP_STALE_SECONDS", 2 * FULL_DEFAULT_INTERVAL)
         self._started_at = int(started_at) if started_at is not None else now_ts()
         self._alerted: set[str] = set()
+        # هشدارهای آستانه‌ای کسب‌وکار (تیکت معطل/خطای پرداخت/حجم) با خفه‌کننده‌ی هر دسته
+        self.throttle_secs = _env_int("MONITOR_ALERT_THROTTLE_SECONDS", 4 * 3600)
+        self.stall_tickets = _env_int("MONITOR_STALL_TICKETS", 2)
+        self.payfail_count = _env_int("MONITOR_PAYFAIL_COUNT", 3)
+        self.volume_warn_mb = _env_int("MONITOR_VOLUME_MB", 400)
+        self._threshold_last: dict[str, int] = {}
         self._rpc_day = to_local(now_ts()).toordinal()
         # (کلید، نام ضربان، فیلد زمان، آستانه، برچسب فارسی)
         self._checks = [
@@ -146,6 +152,48 @@ class Watchdog:
                 self._alerted.discard(key)
                 await self._notify(f"✅ مانیتورینگ: {label} به حالت عادی برگشت.")
         await self._maybe_log_rpc_daily(now)
+        await self._maybe_threshold_alerts(now)
+
+    async def _maybe_threshold_alerts(self, now: int) -> None:
+        """هشدارهای آستانه‌ای فروشگاه به مالک؛ هر دسته حداکثر هر throttle_secs یک بار (ضد اسپم)."""
+        hits: list[tuple[str, str]] = []
+        try:
+            async with get_session() as s:
+                stale_tickets = int((await s.execute(
+                    select(func.count(SupportTicket.id)).where(
+                        SupportTicket.status == "OPEN", SupportTicket.updated_at <= now - 7200)
+                )).scalar_one())
+                pay_fails = int((await s.execute(
+                    select(func.count(AnalyticsEvent.id)).where(
+                        AnalyticsEvent.event_name == "tx_failed", AnalyticsEvent.created_at >= now - 3600)
+                )).scalar_one())
+            if stale_tickets >= self.stall_tickets:
+                hits.append(("tickets",
+                             f"🚨 هشدار پشتیبانی: {stale_tickets} تیکت بیش از ۲ ساعت بی‌پاسخ مانده است. "
+                             "از پنل (تیکت‌ها) بررسی کنید."))
+            if pay_fails >= self.payfail_count:
+                hits.append(("payfails",
+                             f"⚠️ هشدار پرداخت: در یک ساعت گذشته {pay_fails} تلاش ناموفق ثبت هش داشته‌ایم. "
+                             "ممکن است کارمزد صرافی‌ها تغییر کرده باشد؛ وضعیت شبکه و RPC را بررسی کنید."))
+        except Exception:  # noqa: BLE001 - هشدار فرعی نباید چک اصلی مانیتورینگ را بخواباند
+            log.exception("threshold alert check (db) failed")
+        try:
+            from retention import storage_report
+
+            rep = await storage_report()
+            used_mb = int(rep.get("files_used_bytes") or 0) // 1_000_000
+            # سقف گزارش فضا (پنل) از VOLUME_QUOTA_MB می‌آید؛ هشدار زودتر از آن در ۴۰۰MB پیش‌فرض است.
+            if used_mb >= self.volume_warn_mb:
+                hits.append(("volume",
+                             f"🛑 خطر فضای دیسک: حجم فایل‌ها به {used_mb}MB رسیده است. "
+                             "به‌زودی به سقف Volume نزدیک می‌شوید؛ محصولات قدیمی را بررسی کنید."))
+        except Exception:  # noqa: BLE001
+            log.exception("threshold alert check (storage) failed")
+        for key, text in hits:
+            if now - self._threshold_last.get(key, 0) < self.throttle_secs:
+                continue
+            if await self._notify(text):
+                self._threshold_last[key] = now
 
 
 async def run_monitor_loop(bot, owner_id: int | None) -> None:

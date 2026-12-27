@@ -25,6 +25,7 @@ except ImportError:  # ویندوز در توسعه لوکال؛ قفل فایل
     fcntl = None  # type: ignore[assignment]
 from payments.service import settle_tick
 from payments.timeline import record_event
+from payments.usdt import format_micro, raw_to_micro
 from timeutil import now_ts
 
 log = logging.getLogger("payments")
@@ -96,13 +97,14 @@ class _InstanceLock:
                 self._fd = None
 
 
-def _feedback_keyboard(invoice_id: int | None) -> InlineKeyboardMarkup | None:
+def _delivery_keyboard(invoice_id: int | None) -> InlineKeyboardMarkup | None:
     if invoice_id is None:
         return None
-    return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="⭐ راضی بودم", callback_data=f"fb:up:{invoice_id}"),
-        InlineKeyboardButton(text="⚠️ مشکل داشتم", callback_data=f"fb:down:{invoice_id}"),
-    ]])
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⭐ راضی بودم", callback_data=f"fb:up:{invoice_id}"),
+         InlineKeyboardButton(text="⚠️ مشکل داشتم", callback_data=f"fb:down:{invoice_id}")],
+        [InlineKeyboardButton(text="❓ راهنمای باز کردن و شروع استفاده", callback_data=f"guide:{invoice_id}")],
+    ])
 
 
 _NEXT_STEPS = (
@@ -133,7 +135,7 @@ async def _send_product(bot: Bot, user_id: int, product: Product, invoice_id: in
 
     if local_size is not None and effective_size <= storage.MAX_TELEGRAM_UPLOAD:
         await bot.send_document(chat_id=user_id, document=FSInputFile(str(local_path)), caption=caption[:1024],
-                                reply_markup=_feedback_keyboard(invoice_id))
+                                reply_markup=_delivery_keyboard(invoice_id))
         return
     if product.r2_key:
         try:
@@ -143,7 +145,7 @@ async def _send_product(bot: Bot, user_id: int, product: Product, invoice_id: in
         tail = f"\n\n⬇️ لینک دانلود (فقط ۵ دقیقه معتبر است، در صورت انقضا دوباره اطلاع دهید):\n{url}"
         room = TELEGRAM_TEXT_LIMIT - len(tail)
         head = caption if len(caption) <= room else caption[: max(0, room - 1)] + "…"  # حد ۴۰۹۶ تلگرام
-        await bot.send_message(chat_id=user_id, text=head + tail, reply_markup=_feedback_keyboard(invoice_id))
+        await bot.send_message(chat_id=user_id, text=head + tail, reply_markup=_delivery_keyboard(invoice_id))
         return
     if local_path is not None and local_size is None:
         raise DeliveryError(f"فایل محصول روی دیسک پیدا نشد: {local_path}")
@@ -336,7 +338,7 @@ async def refresh_status_messages(bot: Bot, nets: dict[str, Network], report: di
             rows = list((await s.execute(
                 select(Invoice).where(
                     Invoice.network == key,
-                    Invoice.status.in_(["DETECTED", "PAID"]),
+                    Invoice.status.in_(["DETECTED", "UNDERPAID", "PAID"]),
                     Invoice.status_message_id.is_not(None),
                 ).order_by(Invoice.id).limit(100)
             )).scalars().all())
@@ -347,6 +349,26 @@ async def refresh_status_messages(bot: Bot, nets: dict[str, Network], report: di
             if status == "PAID":
                 text = "✅ پرداخت شما تأیید شد؛ فایل در پیام بعدی ارسال می‌شود."
                 shown_key = None
+            elif status == "UNDERPAID":
+                if block is None:
+                    continue
+                conf = max(1, int(tip) - int(block) + 1)
+                if conf >= net.confirmations:
+                    # تراکنش تثبیت شد؛ از اینجا به بعد حرکت با مالک است، نه با شبکه.
+                    if _STATUS_SHOWN.get(inv_id) == net.confirmations:
+                        continue
+                    text = ("✅ تراکنش شما روی شبکه تثبیت شد و به دلیل کسری جزئی مبلغ، "
+                            "برای تأیید نهایی به مدیریت ارسال شده است.\n"
+                            "نیازی به پرداخت دوباره نیست؛ نتیجه همین‌جا اعلام می‌شود."
+                            + (f"\n🔖 کد پیگیری: {tracking}" if tracking else ""))
+                    shown_key = net.confirmations
+                else:
+                    if _STATUS_SHOWN.get(inv_id) == conf:
+                        continue
+                    text = (f"⏳ تراکنش ثبت شد؛ {conf} از {net.confirmations} تأیید شبکه رسیده است.\n"
+                            "مبلغ دریافتی کسری دارد؛ بعد از تثبیت روی شبکه برای تأیید نهایی به مدیریت ارسال می‌شود."
+                            + (f"\n🔖 کد پیگیری: {tracking}" if tracking else ""))
+                    shown_key = conf
             else:  # DETECTED
                 if block is None:
                     continue
@@ -393,6 +415,183 @@ async def refresh_status_messages(bot: Bot, nets: dict[str, Network], report: di
                 await s.commit()
 
 
+async def _has_analytics_event(event_name: str, invoice_id: int) -> bool:
+    async with get_session() as s:
+        return (await s.execute(
+            select(AnalyticsEvent.id).where(
+                AnalyticsEvent.event_name == event_name,
+                AnalyticsEvent.invoice_id == invoice_id).limit(1)
+        )).first() is not None
+
+
+def _owner_underpaid_keyboard(invoice_id: int, tx_hash: str | None) -> InlineKeyboardMarkup:
+    rows = [[
+        InlineKeyboardButton(text="✅ تأیید کسری و ارسال فایل", callback_data=f"upa:a:{invoice_id}"),
+        InlineKeyboardButton(text="❌ رد پرداخت", callback_data=f"upa:r:{invoice_id}"),
+    ]]
+    if tx_hash:
+        rows.append([InlineKeyboardButton(
+            text="🔍 مشاهده تراکنش در BscScan",
+            url=f"https://bscscan.com/tx/{tx_hash}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _send_owner_underpaid_alert(bot: Bot, oid: int, item: dict, *, reminder: bool) -> bool:
+    """ارسال هشدار پرداخت ناقص به مالک؛ True یعنی تحویل داده شد (یا مالک بات را بلاک کرده)."""
+    import html as _html
+
+    product = _html.escape(item["product_name"])
+    title = "⏰ یادآوری پرداخت ناقص" if reminder else "🚨 پرداخت ناقص شناسایی شد"
+    text = (
+        f"{title} — سفارش #{item['id']}\n\n"
+        f"📦 محصول: {product}\n"
+        f"💰 مبلغ فاکتور: <code>{format_micro(item['expected_micro'])} USDT</code>\n"
+        f"💸 مبلغ رسیده: <code>{format_micro(item['received_micro'])} USDT</code>\n"
+        f"▫️ کسری: <code>{format_micro(item['expected_micro'] - item['received_micro'])} USDT</code>\n"
+        f"👤 خریدار: <code>{item['user_id']}</code>\n"
+        f"🔖 کد پیگیری: <code>{_html.escape(item['tracking'])}</code>\n\n"
+        "آیا با همین مبلغ کسری‌دار، فایل برای خریدار ارسال شود؟"
+    )
+    try:
+        await bot.send_message(chat_id=oid, text=text, parse_mode="HTML",
+                               reply_markup=_owner_underpaid_keyboard(item["id"], item["tx_hash"]))
+        return True
+    except TelegramForbiddenError:
+        log.error("owner blocked the bot; underpaid alert for invoice %s cannot be delivered", item["id"])
+        return True  # دوباره تلاش کردن بی‌فایده است؛ با رویداد قفل می‌شود
+    except TelegramAPIError:
+        log.exception("underpaid alert send failed invoice=%s (retry next tick)", item["id"])
+        return False
+
+
+async def handle_underpaid(bot: Bot, nets: dict[str, Network], report: dict,
+                           now: int | None = None) -> None:
+    """هشدار مالک برای UNDERPAID بعد از تأیید کامل شبکه + یادآوری بعد از مهلت بررسی.
+
+    دکمه‌های مالک فقط وقتی ساخته می‌شوند که تأییدها کامل شده باشد (محافظ reorg).
+    اگر مالک دیر جواب بدهد فاکتور خودکار رد نمی‌شود؛ فقط یادآوری می‌رود و خریدار خبر می‌شود.
+    """
+    now = now_ts() if now is None else int(now)
+    oid = owner_id()
+    if oid is None:
+        return
+    for key, net in nets.items():
+        entry = report.get(key)
+        tip = entry.get("tip") if isinstance(entry, dict) else None
+        if tip is None:
+            continue
+        async with get_session() as s:
+            rows = list((await s.execute(
+                select(Invoice).where(Invoice.network == key, Invoice.status == "UNDERPAID")
+                .order_by(Invoice.id).limit(50)
+            )).scalars().all())
+            plan = []
+            product_ids = {inv.product_id for inv in rows if inv.product_id}
+            names = {}
+            if product_ids:
+                for prod in (await s.execute(
+                        select(Product).where(Product.id.in_(product_ids)))).scalars().all():
+                    names[prod.id] = prod.name
+            for inv in rows:
+                plan.append((inv.id, inv.user_id, inv.product_id, inv.expected_micro, inv.token,
+                             inv.tx_hash, inv.block_number, inv.tracking_code,
+                             inv.status_message_id, inv.underpaid_expires_at))
+            received_map: dict[int, int] = {}
+            if plan:
+                from payments.models import ConsumedTransfer
+
+                decimals = {t.symbol: t.decimals for t in net.tokens}
+                token_of = {p[0]: p[4] for p in plan}
+                for ct in (await s.execute(
+                        select(ConsumedTransfer).where(
+                            ConsumedTransfer.invoice_id.in_([p[0] for p in plan])))).scalars().all():
+                    dec = decimals.get(token_of.get(ct.invoice_id or -1, ""), 18)
+                    micro = raw_to_micro(int(ct.amount_raw), dec)
+                    if micro is not None and ct.invoice_id is not None:
+                        received_map[ct.invoice_id] = micro
+        for (inv_id, user_id, product_id, expected, _token_symbol, tx_hash, block, tracking,
+             msg_id, review_deadline) in plan:
+            if block is None or inv_id not in received_map:
+                continue
+            conf = int(tip) - int(block) + 1
+            item = {"id": inv_id, "user_id": user_id,
+                    "product_name": names.get(product_id or 0, "محصول دیجیتال"),
+                    "expected_micro": expected, "received_micro": received_map[inv_id],
+                    "tracking": tracking or "—", "tx_hash": tx_hash}
+            if conf >= net.confirmations and not await _has_analytics_event("underpaid_alerted", inv_id):
+                if await _send_owner_underpaid_alert(bot, oid, item, reminder=False):
+                    async with get_session() as s:
+                        s.add(AnalyticsEvent(user_id=user_id, event_name="underpaid_alerted",
+                                             product_id=product_id, invoice_id=inv_id,
+                                             detail=f"conf={conf}", created_at=now))
+                        await s.commit()
+            if (review_deadline is not None and review_deadline <= now
+                    and not await _has_analytics_event("underpaid_reminded", inv_id)):
+                if await _send_owner_underpaid_alert(bot, oid, item, reminder=True):
+                    async with get_session() as s:
+                        s.add(AnalyticsEvent(user_id=user_id, event_name="underpaid_reminded",
+                                             product_id=product_id, invoice_id=inv_id,
+                                             detail="", created_at=now))
+                        await s.commit()
+                    if msg_id:
+                        try:
+                            await bot.edit_message_text(
+                                chat_id=user_id, message_id=msg_id,
+                                text=("⏳ بررسی پرداخت شما هنوز در صف مدیریت است و انجام می‌شود.\n"
+                                      "برای پیگیری سریع‌تر می‌توانید از پشتیبانی پیام دهید."
+                                      + (f"\n🔖 کد پیگیری: {tracking}" if tracking else "")),
+                                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                                    InlineKeyboardButton(text="🆘 گفتگو با پشتیبانی",
+                                                         callback_data=f"iss:{inv_id}")]]))
+                        except Exception:  # noqa: BLE001 - پیام خریدار فرعی است؛ هشدار مالک اصل کار است
+                            log.debug("buyer reminder edit failed invoice=%s", inv_id, exc_info=True)
+
+
+async def nudge_expiring(bot: Bot, now: int | None = None) -> None:
+    """یادآوری یک‌باره برای فاکتورهای PENDING در ۱۰ دقیقه پایانی مهلت (بدون دکمه تمدید؛ تمدید یعنی ریسک مبلغ)."""
+    import html as _html
+
+    now = now_ts() if now is None else int(now)
+    async with get_session() as s:
+        rows = list((await s.execute(
+            select(Invoice).where(
+                Invoice.status == "PENDING",
+                Invoice.expires_at > now,
+                Invoice.expires_at <= now + 600,
+            ).order_by(Invoice.expires_at).limit(50)
+        )).scalars().all())
+        plan = [(inv.id, inv.user_id, inv.expected_micro, inv.token, inv.deposit_address,
+                 inv.tracking_code) for inv in rows]
+    for inv_id, user_id, expected, token, address, tracking in plan:
+        if (await _has_analytics_event("invoice_nudge_sent", inv_id)
+                or await _has_analytics_event("invoice_nudge_blocked", inv_id)):
+            continue
+        text = (
+            "⏳ کمتر از ۱۰ دقیقه تا پایان مهلت صورتحساب شما مانده است.\n\n"
+            f"💰 مبلغ دقیق: <code>{format_micro(expected)} {_html.escape(token)}</code>\n"
+            f"📥 آدرس: <code>{_html.escape(address)}</code>\n"
+            f"🔖 کد پیگیری: <code>{_html.escape(tracking or '—')}</code>\n\n"
+            "اگر پرداخت را انجام داده‌اید، هش را با دکمه «📤 ارسال هش تراکنش» بفرستید. "
+            "اگر هنوز نفرستاده‌اید، آدرس و شبکه BSC را یک بار دیگر دقیق بررسی کنید."
+        )
+        try:
+            await bot.send_message(chat_id=user_id, text=text, parse_mode="HTML")
+        except TelegramForbiddenError:
+            event_name = "invoice_nudge_blocked"
+        except TelegramAPIError:
+            log.debug("invoice nudge failed invoice=%s (retry next tick)", inv_id, exc_info=True)
+            continue
+        except Exception:  # noqa: BLE001
+            log.debug("invoice nudge failed invoice=%s (retry next tick)", inv_id, exc_info=True)
+            continue
+        else:
+            event_name = "invoice_nudge_sent"
+        async with get_session() as s:
+            s.add(AnalyticsEvent(user_id=user_id, event_name=event_name, invoice_id=inv_id,
+                                 detail="", created_at=now))
+            await s.commit()
+
+
 async def payment_tick(bot: Bot, nets: dict[str, Network],
                        breaker: RpcCircuitBreaker | None = None) -> dict:
     report: dict = {}
@@ -413,6 +612,13 @@ async def payment_tick(bot: Bot, nets: dict[str, Network],
         raise
     except Exception:  # noqa: BLE001 - ویرایش پیام وضعیت نباید تحویل را عقب بیندازد
         log.exception("status message refresh failed")
+    for _step in (lambda: handle_underpaid(bot, nets, report), lambda: nudge_expiring(bot)):
+        try:
+            await _step()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - این قدم‌ها فرعی‌اند؛ تیک پرداخت نباید بخوابد
+            log.exception("payment tick side-step failed")
     report["delivered"] = await deliver_paid(bot)
     errors = [f"{k}: {v['error']}" for k, v in report.items() if isinstance(v, dict) and "error" in v]
     await record_beat(now_ts(), error="; ".join(errors) or None)

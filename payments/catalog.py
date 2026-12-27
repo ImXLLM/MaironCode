@@ -129,6 +129,7 @@ async def add_digital_product(
     with zipfile.ZipFile(src) as zf:
         if zf.testzip() is not None:
             raise PaymentError("فایل زیپ خراب است")
+    readme_content = extract_readme_text(src)  # best-effort: نبود راهنما جلوی ثبت محصول را نمی‌گیرد
 
     key = f"{uuid.uuid4().hex}{src.suffix.lower() if src.suffix else '.bin'}"
     r2_key: str | None = None
@@ -164,10 +165,46 @@ async def add_digital_product(
             image_path=image_path,
             tags=tags,
             category_id=category_id,
+            readme_content=readme_content,
         )
         s.add(product)
         await s.flush()
         return product
+
+
+README_NAMES = {"readme.txt", "readme.md", "readme", "راهنما.txt", "راهنما.md"}
+README_MAX_BYTES = 50 * 1024
+
+
+def extract_readme_text(src: Path) -> str | None:
+    """متن راهنمای داخل ZIP (README در ریشه یا یک سطح پایین‌تر)، حداکثر ~۵۰KB؛ وگرنه None.
+
+    فقط برای نمایش در پیام تحویل و کانتکست AI محصول خوانده می‌شود؛ فایل تازه‌ای روی دیسک ساخته نمی‌شود.
+    """
+    try:
+        if not zipfile.is_zipfile(src):
+            return None
+        with zipfile.ZipFile(src) as zf:
+            candidates = []
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                parts = Path(info.filename).parts
+                if len(parts) > 2:
+                    continue
+                if parts[-1].lower() in README_NAMES:
+                    candidates.append((len(parts), info))
+            if not candidates:
+                return None
+            candidates.sort(key=lambda item: item[0])
+            info = candidates[0][1]
+            if info.file_size > README_MAX_BYTES:
+                return None
+            raw = zf.read(info.filename, pwd=None)[:README_MAX_BYTES]
+    except (OSError, zipfile.BadZipFile, RuntimeError):
+        return None
+    text = raw.decode("utf-8", errors="replace").strip()
+    return text or None
 
 
 def effective_price_micro(product: Product) -> int:

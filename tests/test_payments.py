@@ -158,10 +158,20 @@ async def test_valid_hash_detects_then_settles(db):
     assert (await _status(inv.id)).status == "PAID"
 
 
-async def test_wrong_amount_is_rejected_with_clear_message(db):
+async def test_underpaid_amount_goes_to_manual_review(db):
+    """مبلغ کمتر از فاکتور (حتی ۱ میکرو) رد کورکورانه نمی‌شود؛ UNDERPAID ثبت می‌شود تا مالک دستی بررسی کند."""
     inv = await _invoice()
     rpc = FakeRpc(tip=100)
     rpc.receipts[TX] = receipt(99, [transfer_log(raw(inv.expected_micro - 1))])
+    out = await _verify(inv, rpc)
+    assert out.state == "underpaid"
+    assert (await _status(inv.id)).status == "UNDERPAID"
+
+
+async def test_overpaid_amount_is_rejected_with_clear_message(db):
+    inv = await _invoice()
+    rpc = FakeRpc(tip=100)
+    rpc.receipts[TX] = receipt(99, [transfer_log(raw(inv.expected_micro + 1_000_000))])
     with pytest.raises(PaymentError, match="دقیقاً"):
         await _verify(inv, rpc)
     assert (await _status(inv.id)).status == "PENDING"

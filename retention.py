@@ -34,7 +34,7 @@ from pathlib import Path
 
 from sqlalchemy import delete, func, select
 
-from database import AiUsage, Base, FsmState, get_session
+from database import AiUsage, AnalyticsEvent, Base, FsmState, SupportTicket, get_session
 from payments import catalog
 from payments.models import ConsumedTransfer, Invoice, InvoiceEvent, PaymentIssue
 from timeutil import now_ts, to_local
@@ -215,6 +215,25 @@ async def prune_stale_ai_usage(before_day: int) -> int:
     return deleted
 
 
+async def prune_stale_analytics_events(before_ts: int) -> int:
+    """حذف دسته‌ای رویدادهای قدیمی analytics (غیرمالی؛ الگوی همان prune_stale_ai_usage)."""
+    deleted = 0
+    while True:
+        async with get_session() as s:
+            ids = list((await s.execute(
+                select(AnalyticsEvent.id)
+                .where(AnalyticsEvent.created_at < before_ts)
+                .order_by(AnalyticsEvent.created_at, AnalyticsEvent.id)
+                .limit(BATCH))).scalars().all())
+            if not ids:
+                break
+            res = await s.execute(delete(AnalyticsEvent).where(AnalyticsEvent.id.in_(ids)))
+            deleted += res.rowcount or 0
+    if deleted:
+        log.info("retention pruned stale analytics_events rows=%s before_ts=%s", deleted, before_ts)
+    return deleted
+
+
 async def growth_report() -> dict:
     """شمار ردیف هر جدول + حجم دیتابیس (برای مقایسه‌ی ماهانه‌ی فاز ۱۱)."""
     from database import engine
@@ -373,6 +392,11 @@ async def run_retention_once(now: int | None = None) -> dict:
     ai_cutoff_day = to_local(now).toordinal() - ai_keep_days + 1
     summary["ai_usage_pruned"] = await prune_stale_ai_usage(ai_cutoff_day)
 
+    # analytics_events: رویداد قیف فروش فقط برای گزارش ۷روزه و ضدتکرار پیگیری‌ها لازم است؛
+    # نگه‌داشتن طولانی‌تر یعنی دیتابیس و بک‌آپ بزرگ‌تر روی پلن ۵۰۰MB. همیشه فعال (غیرمالی).
+    analytics_keep_days = max(7, _env_int("RETENTION_ANALYTICS_DAYS", 60))
+    summary["analytics_pruned"] = await prune_stale_analytics_events(now - analytics_keep_days * DAY)
+
     expired_cutoff = now - _env_int("RETENTION_EXPIRED_DAYS", 90) * DAY
     events_cutoff = now - _env_int("RETENTION_EVENTS_DAYS", 365) * DAY
     if enabled:
@@ -492,7 +516,83 @@ async def send_due_followups(bot, now: int | None = None) -> dict:
             s.add(AnalyticsEvent(user_id=user_id, event_name=event_name, product_id=product_id,
                                  invoice_id=inv_id, detail=detail, created_at=now))
             await s.commit()
-    return {"sent": sent, "blocked": blocked, "failed": failed, "due": len(plan)}
+
+    # پیگیری دوم ۷۲ ساعته: فقط اگر پیام ۲۴ ساعته حداقل یک ساعت پیش رفته، هنوز بازخوردی ثبت نشده
+    # و خریدار بعد از تحویل تیکت باز نکرده باشد (کسی که مشکل داشته با پیام دوم اذیت نمی‌شود).
+    due72_before = now - 3 * DAY
+    async with get_session() as s:
+        already72 = select(AnalyticsEvent.invoice_id).where(
+            AnalyticsEvent.event_name.in_(["follow_up72_sent", "follow_up72_blocked"]),
+            AnalyticsEvent.invoice_id.is_not(None))
+        sent24_old = select(AnalyticsEvent.invoice_id).where(
+            AnalyticsEvent.event_name == "follow_up_sent",
+            AnalyticsEvent.invoice_id.is_not(None),
+            AnalyticsEvent.created_at <= now - 3600)
+        feedback_given = select(AnalyticsEvent.invoice_id).where(
+            AnalyticsEvent.event_name.in_(["feedback_up", "feedback_down"]),
+            AnalyticsEvent.invoice_id.is_not(None))
+        ticketed = select(SupportTicket.id).where(
+            SupportTicket.user_id == Invoice.user_id,
+            SupportTicket.created_at >= Invoice.delivered_at)
+        rows72 = list((await s.execute(
+            select(Invoice).where(
+                Invoice.status == "PAID",
+                Invoice.delivered_at.is_not(None),
+                Invoice.delivered_at <= due72_before,
+                Invoice.delivered_at >= not_before,
+                Invoice.id.in_(sent24_old),
+                Invoice.id.notin_(already72),
+                Invoice.id.notin_(feedback_given),
+                ~ticketed.exists(),
+            ).order_by(Invoice.delivered_at).limit(FOLLOWUP_BATCH)
+        )).scalars().all())
+        plan72 = [(inv.id, inv.user_id, inv.product_id) for inv in rows72]
+        names72: dict[int, str] = {}
+        pids72 = {pid for _, _, pid in plan72 if pid}
+        if pids72:
+            for prod in (await s.execute(select(Product).where(Product.id.in_(pids72)))).scalars().all():
+                names72[prod.id] = prod.name
+
+    sent72 = blocked72 = 0
+    for inv_id, user_id, product_id in plan72:
+        name = names72.get(product_id or 0, "محصول خریداری‌شده")
+        text = (
+            f"🌿 سه روز از دریافت «{name}» گذشت؛ امیدواریم همه‌چیز عالی پیش رفته باشد.\n"
+            "اگر مایل باشید، نظر کوتاه‌تان را درباره کیفیت این فایل بنویسید؛ "
+            "به خریداران بعدی در انتخاب بهتر کمک می‌کند."
+        )
+        try:
+            await bot.send_message(chat_id=user_id, text=text,
+                                   reply_markup=_followup72_keyboard(inv_id))
+        except TelegramForbiddenError:
+            event_name, detail = "follow_up72_blocked", "blocked"
+            blocked72 += 1
+        except TelegramAPIError:
+            log.exception("72h follow-up send failed invoice=%s (will retry next tick)", inv_id)
+            continue
+        except Exception:  # noqa: BLE001
+            log.exception("72h follow-up send failed invoice=%s (will retry next tick)", inv_id)
+            continue
+        else:
+            event_name, detail = "follow_up72_sent", ""
+            sent72 += 1
+        async with get_session() as s:
+            s.add(AnalyticsEvent(user_id=user_id, event_name=event_name, product_id=product_id,
+                                 invoice_id=inv_id, detail=detail, created_at=now))
+            await s.commit()
+    return {"sent": sent, "blocked": blocked, "failed": failed, "due": len(plan),
+            "sent72": sent72, "blocked72": blocked72, "due72": len(plan72)}
+
+
+def _followup72_keyboard(invoice_id: int):
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⭐ راضی بودم", callback_data=f"fb:up:{invoice_id}"),
+         InlineKeyboardButton(text="⚠️ مشکل داشتم", callback_data=f"fb:down:{invoice_id}")],
+        [InlineKeyboardButton(text="✍️ نوشتن نظر کوتاه", callback_data=f"tm:{invoice_id}"),
+         InlineKeyboardButton(text="📥 دریافت دوباره فایل", callback_data=f"redl:{invoice_id}")],
+    ])
 
 
 async def run_followup_loop(bot) -> None:

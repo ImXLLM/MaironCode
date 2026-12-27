@@ -65,7 +65,7 @@ async def build_sales_report(now: int | None = None) -> str:
         day_count, day_total = await _window_totals(s, now - DAY)
         week_count, week_total = await _window_totals(s, now - 7 * DAY)
         pending = (await s.execute(select(func.count(Invoice.id))
-                                   .where(Invoice.status.in_(["PENDING", "DETECTED"])))).scalar_one()
+                                   .where(Invoice.status.in_(["PENDING", "DETECTED", "UNDERPAID"])))).scalar_one()
         expired = (await s.execute(select(func.count(Invoice.id))
                                    .where(Invoice.status == "EXPIRED"))).scalar_one()
         undelivered_count = (await s.execute(

@@ -18,7 +18,7 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
 )
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, update
 
 from database import AiUsage, AnalyticsEvent, SupportTicket, get_session
 from handlers import support
@@ -33,6 +33,7 @@ from handlers.keyboards import (
     DbRestore,
     Lookup,
     main_menu_keyboard,
+    owner_id,
     panel_keyboard,
 )
 from backup import (
@@ -49,13 +50,14 @@ from handlers.owner import is_owner
 from monitoring import fmt_age
 from retention import storage_report
 from payments.health import read_status
-from payments.models import Invoice, PaymentIssue
+from payments.models import ConsumedTransfer, Invoice, PaymentIssue
+from payments.timeline import record_event
 from payments.networks import load_networks
 from payments.rpc import METRICS
 from payments.treasury import read_balances
 from payments.usdt import format_micro
 from payments.worker import MAX_DELIVERY_ATTEMPTS
-from timeutil import fmt_local, now_ts
+from timeutil import fmt_local, now_ts, to_local
 
 log = logging.getLogger("panel")
 
@@ -600,6 +602,9 @@ async def build_metrics_report(now: int | None = None) -> str:
         ai_cost_micro = (await s.execute(
             select(func.coalesce(func.sum(AiUsage.cost_micro), 0)).where(AiUsage.updated_at >= since)
         )).scalar_one()
+        underpaid_waiting = (await s.execute(
+            select(func.count(Invoice.id)).where(Invoice.status == "UNDERPAID")
+        )).scalar_one()
     events = {str(name): int(cnt) for name, cnt in event_rows}
     starts = events.get("start", 0)
     views = events.get("product_view", 0)
@@ -626,7 +631,9 @@ async def build_metrics_report(now: int | None = None) -> str:
         f"• تیکت تازه: {tickets} ({_pct_text(tickets, int(delivered))} نسبت به تحویل موفق)",
         f"• هزینه AI: ${ai_usd:.2f}" + (f" (به‌ازای هر تحویل: ${ai_usd / int(delivered):.3f})" if delivered else ""),
         f"• بازخورد: 👍 {events.get('feedback_up', 0)} / 👎 {events.get('feedback_down', 0)}",
-        f"• پیگیری ۲۴ ساعته: ارسال‌شده {events.get('follow_up_sent', 0)} (بلاک‌کرده‌ها: {events.get('follow_up_blocked', 0)})",
+        f"• پیگیری ۲۴ ساعته: ارسال‌شده {events.get('follow_up_sent', 0)} (بلاک‌کرده‌ها: {events.get('follow_up_blocked', 0)})؛ پیگیری ۷۲ ساعته: {events.get('follow_up72_sent', 0)}",
+        f"• پرداخت ناقص در انتظار مالک (همین حالا): {int(underpaid_waiting)}",
+        f"• نظر خریداران ثبت‌شده: {events.get('testimonial', 0)} متن",
         f"• سؤال AI: {events.get('ai_asked', 0)} پیام (بازشدن از محصول: {events.get('ai_product_opened', 0)}؛ تکمیل تحویل ثبت‌شده: {completed_fb})",
     ]
     rep = await _safe_storage_report()
@@ -643,3 +650,126 @@ async def cmd_metrics(message: Message, state: FSMContext) -> None:
         await message.answer(DENIED, reply_markup=main_menu_keyboard(message.from_user.id))
         return
     await message.answer(await build_metrics_report(), reply_markup=panel_keyboard())
+
+
+@router.callback_query(F.data.startswith("upa:"))
+async def on_underpaid_decision(cb: CallbackQuery) -> None:
+    """تصمیم مالک برای پرداخت ناقص (UNDERPAID): تأیید → PAID و تحویل از صف عادی ورکر؛ رد → EXPIRED.
+
+    تغییر وضعیت با UPDATE شرطی روی UNDERPAID انجام می‌شود تا دابل‌کلیک/رقابت دو نمونه
+    هرگز تحویل دوبل نسازد. در رد، مصرف تراکنش آزاد می‌شود تا همان هش جای دیگری قابل بررسی باشد.
+    """
+    if not is_owner(cb.from_user.id):
+        await cb.answer(DENIED, show_alert=True)
+        return
+    parts = (cb.data or "").split(":")
+    if len(parts) != 3 or parts[1] not in ("a", "r") or not parts[2].isdigit():
+        await cb.answer("درخواست نامعتبر است.", show_alert=True)
+        return
+    approve = parts[1] == "a"
+    inv_id = int(parts[2])
+    now = now_ts()
+    async with get_session() as s:
+        inv = await s.get(Invoice, inv_id)
+        if inv is None:
+            await cb.answer("سفارش پیدا نشد.", show_alert=True)
+            return
+        user_id, tracking, msg_id = inv.user_id, inv.tracking_code, inv.status_message_id
+        kind = "UNDERPAID_APPROVED" if approve else "UNDERPAID_REJECTED"
+        values = {"status": "PAID" if approve else "EXPIRED", "status_message_id": None}
+        if approve:
+            values["paid_at"] = now
+        res = await s.execute(
+            update(Invoice).where(Invoice.id == inv_id, Invoice.status == "UNDERPAID").values(**values))
+        if res.rowcount != 1:
+            await cb.answer("این سفارش دیگر در انتظار بررسی نیست.", show_alert=True)
+            return
+        if not approve:
+            await s.execute(delete(ConsumedTransfer).where(ConsumedTransfer.invoice_id == inv_id))
+        await s.execute(
+            update(PaymentIssue).where(
+                PaymentIssue.invoice_id == inv_id,
+                PaymentIssue.reason == "UNDERPAID",
+                PaymentIssue.status == "OPEN",
+            ).values(status="RESOLVED"))
+        record_event(s, inv_id, kind, f"owner={cb.from_user.id}", now)
+        s.add(AnalyticsEvent(
+            user_id=user_id,
+            event_name="underpaid_approved" if approve else "underpaid_rejected",
+            product_id=inv.product_id, invoice_id=inv_id,
+            detail=f"owner={cb.from_user.id}", created_at=now))
+        await s.commit()
+    if msg_id:
+        if approve:
+            buyer_text = "✅ پرداخت شما تأیید شد؛ فایل در پیام بعدی ارسال می‌شود."
+            buyer_markup = None
+        else:
+            buyer_text = (
+                "⚠️ پس از بررسی، مبلغ دریافتی کمتر از مبلغ فاکتور بود و این سفارش تأیید نشد.\n"
+                "برای پیگیری واریز انجام‌شده با کد پیگیری خود از دکمه زیر به پشتیبانی پیام دهید."
+                + (f"\n🔖 کد پیگیری: {tracking}" if tracking else ""))
+            buyer_markup = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="🆘 گفتگو با پشتیبانی", callback_data=f"iss:{inv_id}")]])
+        try:
+            await cb.bot.edit_message_text(chat_id=user_id, message_id=msg_id, text=buyer_text,
+                                           reply_markup=buyer_markup)
+        except Exception:  # noqa: BLE001 - پیام خریدار بهترین تلاش است؛ وضعیت دیتابیس قطعی است
+            pass
+    try:
+        await cb.message.edit_text(
+            "✅ پرداخت ناقص تأیید شد؛ فایل برای خریدار در صف ارسال قرار گرفت." if approve
+            else "❌ پرداخت ناقص رد شد؛ خریدار برای پیگیری به پشتیبانی هدایت شد.")
+    except Exception:  # noqa: BLE001
+        pass
+    await cb.answer("تأیید شد؛ فایل ارسال می‌شود." if approve else "رد شد؛ خریدار هدایت شد.", show_alert=True)
+
+
+async def _weekly_report_decision(now: int) -> str:
+    """«send» یعنی شنبه ساعت ۱۰ به وقت فروشگاه و فعالیت هست و هنوز نفرستاده‌ایم؛ «silent» یعنی فعالیت نیست؛ «skip» یعنی نه وقتش است نه لازم است."""
+    local = to_local(now)
+    if local.weekday() != 5 or local.hour != 10:  # شنبه، ساعت ۱۰ (همه ساعت‌های نمایش فروشگاه UTC است)
+        return "skip"
+    today = local.date().isoformat()
+    async with get_session() as s:
+        checked = (await s.execute(
+            select(AnalyticsEvent.id).where(
+                AnalyticsEvent.event_name.in_(["weekly_report_sent", "weekly_report_silent"]),
+                AnalyticsEvent.detail == today).limit(1))).first()
+        if checked is not None:
+            return "skip"
+        activity = (await s.execute(
+            select(func.count(Invoice.id)).where(Invoice.created_at >= now - 7 * 86_400))).scalar_one()
+    return "send" if int(activity) > 0 else "silent"
+
+
+async def run_weekly_report_loop(bot, interval: int = 3600) -> None:
+    """گزارش هفتگی خودکار مالک: فقط شنبه‌ها ساعت ۱۰، فقط اگر فعالیتی بوده، هفته‌ای یک بار."""
+    oid = owner_id()
+    if oid is None:
+        log.info("weekly report loop disabled (no owner id)")
+        return
+    log.info("weekly report loop starting (Saturday 10:00 shop time, hourly checks)")
+    while True:
+        try:
+            now = now_ts()
+            decision = await _weekly_report_decision(now)
+            if decision != "skip":
+                today = to_local(now).date().isoformat()
+                event_name = "weekly_report_silent"
+                if decision == "send":
+                    try:
+                        await bot.send_message(oid, await build_metrics_report(now=now))
+                        event_name = "weekly_report_sent"
+                    except Exception:  # noqa: BLE001 - هفته‌ی بعد دوباره تلاش می‌شود
+                        log.exception("weekly report send failed")
+                        event_name = ""
+                if event_name:
+                    async with get_session() as s:
+                        s.add(AnalyticsEvent(user_id=oid, event_name=event_name, invoice_id=None,
+                                             detail=today, created_at=now))
+                        await s.commit()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - گزارش نباید پروسه را بخوابد
+            log.exception("weekly report cycle failed")
+        await asyncio.sleep(interval)

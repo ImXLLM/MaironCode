@@ -119,6 +119,7 @@ async def main() -> None:
     monitor_task = asyncio.create_task(run_monitor_loop(bot, owner_id))
     retention_task = asyncio.create_task(run_retention_loop())
     followup_task = asyncio.create_task(run_followup_loop(bot))
+    weekly_task = asyncio.create_task(panel.run_weekly_report_loop(bot))
     print("✅ Bot started. Press Ctrl+C to stop.")
     try:
         await dp.start_polling(bot)
@@ -128,6 +129,7 @@ async def main() -> None:
         monitor_task.cancel()
         retention_task.cancel()
         followup_task.cancel()
+        weekly_task.cancel()
 
 
 if __name__ == "__main__":

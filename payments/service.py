@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from sqlalchemy import func, select
 
 from database import get_session
-from payments.models import ConsumedTransfer, Invoice, ScanState
+from payments.models import ConsumedTransfer, Invoice, PaymentIssue, ScanState
 from payments.networks import Network
 from payments.rpc import RpcClient, RpcUnavailable
 from payments.timeline import record_event
@@ -33,6 +33,7 @@ from timeutil import now_ts
 
 log = logging.getLogger("payments.service")
 INVOICE_TTL_SECS = 1800       # ۳۰ دقیقه
+UNDERPAID_REVIEW_SECS = 86_400  # مهلت بررسی دستی پرداخت ناقص توسط مالک؛ بعد از آن مالک یادآوری می‌گیرد (فاکتور خودکار رد نمی‌شود)
 MAX_OPEN_INVOICES_PER_USER = 3  # سقف فاکتور PENDING برای هر کاربر؛ جلوی تمام شدن فضای مبلغ‌ها را می‌گیرد
 CLOCK_SKEW_SECS = 60          # تحمل اختلاف ساعت بین بلاک و سرور
 TX_HASH_RE = re.compile(r"0x[0-9a-fA-F]{64}")  # fullmatch لازم است؛ $ با خط جدید انتهایی هم تطبیق می‌دهد
@@ -143,7 +144,7 @@ async def verify_tx_hash(
         raise PaymentError("این صورتحساب مال شما نیست.")
     if inv.status == "DETECTED" and inv.tx_hash == tx:
         return VerifyOutcome("detected", "این هش قبلاً ثبت شده و در انتظار تأیید شبکه است.")
-    if inv.status not in ("PENDING", "EXPIRED"):
+    if inv.status not in ("PENDING", "EXPIRED", "UNDERPAID"):
         raise PaymentError("این صورتحساب دیگر قابل پرداخت نیست.")
 
     net = nets.get(inv.network)
@@ -153,6 +154,20 @@ async def verify_tx_hash(
     if token is None:
         raise PaymentError("توکن این صورتحساب فعال نیست.")
     deposit = normalize_address(net.deposit_address)
+
+    if inv.status == "UNDERPAID":
+        # پرداخت ناقص قبلاً ثبت و برای بررسی دستی مالک قفل شده؛ هش تازه روی آن پذیرفته نمی‌شود.
+        if inv.tx_hash != tx:
+            raise PaymentError("این صورتحساب در انتظار بررسی پرداخت قبلی است و هش تازه‌ای برای آن ثبت نمی‌شود. برای پیگیری با پشتیبانی در تماس باشید.")
+        async with get_session() as s:
+            consumed = (await s.execute(
+                select(ConsumedTransfer).where(
+                    ConsumedTransfer.invoice_id == invoice_id, ConsumedTransfer.tx_hash == tx)
+            )).scalars().first()
+        received = raw_to_micro(int(consumed.amount_raw), token.decimals) if consumed else None
+        msg = _underpaid_message(inv, received, net) if received is not None else (
+            "پرداخت ناقص شما قبلاً ثبت شده و در انتظار بررسی مالک است.")
+        return VerifyOutcome("underpaid", msg, required_confirmations=int(net.confirmations))
 
     rpc = rpc_factory(net.rpc_urls)
     try:
@@ -174,6 +189,7 @@ async def verify_tx_hash(
         matches = []
         seen_amounts = []
         seen_micros: list[int] = []
+        seen_logs: list[tuple[int, int, int]] = []  # (micro, log_index, raw) برای مسیر پرداخت ناقص
         for log in receipt.get("logs", []):
             if str(log.get("address", "")).lower() != token.address.lower():
                 continue
@@ -187,10 +203,11 @@ async def verify_tx_hash(
             seen_amounts.append(format_micro(micro) if micro is not None else str(raw))
             if micro is not None:
                 seen_micros.append(micro)
+                seen_logs.append((micro, int(log["logIndex"], 16), raw))
             if micro == inv.expected_micro:
                 matches.append((int(log["logIndex"], 16), raw))
         confirmations: int | None = None
-        if matches:
+        if matches or seen_logs:
             try:
                 tip = await rpc.block_number()
                 confirmations = max(1, tip - block + 1)
@@ -204,16 +221,16 @@ async def verify_tx_hash(
     if not seen_amounts:
         raise PaymentError(f"این تراکنش پرداخت {inv.token} به آدرس فروشگاه ندارد.")
     if not matches:
-        if seen_micros and max(seen_micros) < inv.expected_micro:
-            received = max(seen_micros)
-            shortfall = inv.expected_micro - received
-            raise PaymentError(
-                f"مبلغ دریافتی روی شبکه {format_micro(received)} {inv.token} است، "
-                f"ولی مبلغ صورتحساب دقیقاً {format_micro(inv.expected_micro)} {inv.token} است؛ "
-                f"حدود {format_micro(shortfall)} {inv.token} کسری دارد. "
-                "این پرداخت برای این صورتحساب تأیید نمی‌شود. "
-                "اگر از صرافی ارسال کرده‌اید، کارمزد معمولاً از مبلغ کسر می‌شود؛ مبلغ نهایی رسیده به کیف پول باید دقیقاً مبلغ صورتحساب باشد. "
-                f"برای بررسی واریز انجام‌شده با کد پیگیری {inv.tracking_code or '—'} به پشتیبانی پیام دهید."
+        if seen_logs and max(seen_micros) < inv.expected_micro:
+            # پرداخت ناقص: پول واقعاً رسیده ولی کمتر از مبلغ فاکتور است (معمولاً کارمزد صرافی).
+            # مسیر دستی امن: تراکنش همین‌جا مصرف می‌شود تا جای دیگری خرج نشود، فاکتور UNDERPAID
+            # می‌شود و مالک بعد از تأیید کامل شبکه دستی تأیید/رد می‌کند. هیچ حدس زدنی از روی مبلغ نیست:
+            # بهترین لاگ رسیده (بیشترین مبلغ) صریحاً ثبت می‌شود.
+            received, best_log_index, best_raw = max(seen_logs, key=lambda item: item[0])
+            return await _register_underpaid(
+                inv=inv, net=net, token=token, deposit=deposit, tx=tx, block=block,
+                received=received, log_index=best_log_index, raw=best_raw,
+                confirmations=confirmations, now=now,
             )
         raise PaymentError(
             f"مبلغ تراکنش {', '.join(seen_amounts)} {inv.token} است، "
@@ -253,6 +270,71 @@ async def verify_tx_hash(
                          required_confirmations=int(net.confirmations))
 
 
+def _underpaid_message(inv: Invoice, received_micro: int, net: Network) -> str:
+    """پیام خریدار برای پرداخت ناقص ثبت‌شده؛ مبلغ‌ها دقیق و بدون وعده‌ی برگشت وجه."""
+    shortfall = inv.expected_micro - received_micro
+    return (
+        "⚠️ مبلغ دریافتی کمتر از مبلغ فاکتور است\n\n"
+        f"▫️ مبلغ فاکتور: {format_micro(inv.expected_micro)} {inv.token}\n"
+        f"▫️ مبلغ رسیده: {format_micro(received_micro)} {inv.token}\n"
+        f"▫️ کسری: {format_micro(shortfall)} {inv.token}\n\n"
+        "این اتفاق معمولاً به دلیل کسر خودکار کارمزد توسط صرافی مبدأ رخ می‌دهد.\n"
+        "نگران نباشید؛ تراکنش شما ثبت شد و برای تصمیم‌گیری به مدیریت ارسال می‌شود. "
+        "نیازی به واریز دوباره نیست و نتیجه همین‌جا به شما اعلام خواهد شد.\n"
+        f"🔖 کد پیگیری: {inv.tracking_code or '—'}"
+    )
+
+
+async def _issue_tracking_code(s) -> str:
+    """کد پیگیری یکتا برای PaymentIssue؛ هم در فاکتورها و هم در مشکل‌های قبلی تکرار نمی‌شود."""
+    for _ in range(10):
+        code = "PG" + secrets.token_hex(4).upper()
+        if (await s.execute(select(Invoice.id).where(Invoice.tracking_code == code))).first() is not None:
+            continue
+        if (await s.execute(select(PaymentIssue.id).where(PaymentIssue.tracking_code == code))).first() is not None:
+            continue
+        return code
+    raise PaymentError("ساخت کد پیگیری انجام نشد، دوباره تلاش کنید")
+
+
+async def _register_underpaid(*, inv: Invoice, net: Network, token, deposit: str, tx: str, block: int,
+                              received: int, log_index: int, raw: int,
+                              confirmations: int | None, now: int | None) -> VerifyOutcome:
+    """ثبت پرداخت ناقص: مصرف تراکنش + وضعیت UNDERPAID + رکورد PaymentIssue، همه در یک تراکنش."""
+    shortfall = inv.expected_micro - received
+    now_int = _now() if now is None else int(now)
+    async with get_session() as s:
+        if await s.get(ConsumedTransfer, (net.chain_id, tx, log_index)) is not None:
+            # تراکنش جای دیگری مصرف شده؛ مسیر دستی مجاز نیست.
+            raise PaymentError(
+                f"مبلغ دریافتی روی شبکه {format_micro(received)} {inv.token} است، "
+                f"ولی مبلغ صورتحساب دقیقاً {format_micro(inv.expected_micro)} {inv.token} است؛ "
+                f"حدود {format_micro(shortfall)} {inv.token} کسری دارد. "
+                f"برای بررسی واریز انجام‌شده با کد پیگیری {inv.tracking_code or '—'} به پشتیبانی پیام دهید."
+            )
+        fresh = await s.get(Invoice, inv.id)
+        if fresh is None or fresh.status not in ("PENDING", "EXPIRED"):
+            raise PaymentError("این صورتحساب دیگر قابل پرداخت نیست.")
+        fresh.status = "UNDERPAID"
+        fresh.tx_hash = tx
+        fresh.block_number = block
+        fresh.underpaid_expires_at = now_int + UNDERPAID_REVIEW_SECS
+        s.add(ConsumedTransfer(
+            chain_id=net.chain_id, tx_hash=tx, log_index=log_index, token=token.symbol,
+            to_address=deposit, amount_raw=str(raw), block_number=block, invoice_id=inv.id,
+        ))
+        code = await _issue_tracking_code(s)
+        s.add(PaymentIssue(
+            tracking_code=code, user_id=inv.user_id, invoice_id=inv.id, tx_hash=tx,
+            reason="UNDERPAID", status="OPEN", created_at=now_int,
+            detail=(f"expected_micro={inv.expected_micro} received_micro={received} "
+                    f"shortfall_micro={shortfall} log_index={log_index}"),
+        ))
+        record_event(s, inv.id, "UNDERPAID", f"دریافتی {format_micro(received)} {inv.token}", now_int)
+    return VerifyOutcome("underpaid", _underpaid_message(inv, received, net),
+                         confirmations=confirmations, required_confirmations=int(net.confirmations))
+
+
 async def _still_on_chain(rpc: RpcClient, inv: Invoice) -> bool:
     """قبل از PAID: رسید تراکنش هنوز موفق است و در همان بلاک قبلی است (در برابر reorg)."""
     rec = await rpc.get_receipt(inv.tx_hash)
@@ -283,6 +365,7 @@ async def _revert_detected(s, inv: Invoice, net: Network, now: int) -> str:
     inv.status = "EXPIRED" if inv.expires_at < now else "PENDING"
     inv.tx_hash = None
     inv.block_number = None
+    inv.underpaid_expires_at = None
     inv.reorg_strikes = 0
     record_event(s, inv.id, "REVERTED", old_tx, now)
     log.warning("invoice %s reverted: tx %s left the chain", inv.id, old_tx)
@@ -301,15 +384,17 @@ async def _settle(tip: int, net: Network, rpc: RpcClient, now: int | None = None
     out_reverted = reverted
     now = now_ts() if now is None else now
     async with get_session() as s:
+        # UNDERPAID هم همین چک reorg را دارد؛ فقط DETECTED خودکار PAID می‌شود، UNDERPAID منتظر مالک می‌ماند.
         rows = (await s.execute(
-            select(Invoice).where(Invoice.network == net.key, Invoice.status == "DETECTED")
+            select(Invoice).where(Invoice.network == net.key,
+                                  Invoice.status.in_(["DETECTED", "UNDERPAID"]))
         )).scalars().all()
         for inv in rows:
             if inv.block_number is None:
                 continue
             if await _still_on_chain(rpc, inv):
                 inv.reorg_strikes = 0
-                if tip - inv.block_number + 1 >= net.confirmations:
+                if inv.status == "DETECTED" and tip - inv.block_number + 1 >= net.confirmations:
                     inv.status = "PAID"
                     inv.paid_at = now
                     record_event(s, inv.id, "PAID", f"{tip - inv.block_number + 1} تأیید", now)

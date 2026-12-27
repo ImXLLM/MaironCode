@@ -96,6 +96,7 @@ class Product(Base):
     image_path = Column(Text, nullable=True)              # کپی محلی عکس (در بک‌آپ هم هست)
     tags = Column(Text, nullable=True)                    # برچسب‌ها با کاما: پایتون, داشبورد
     sale_price_usdt_micro = Column(BigInteger, nullable=True)  # قیمت تخفیفی (NULL = بدون تخفیف)
+    readme_content = Column(Text, nullable=True)          # متن README داخل ZIP (حداکثر ~۵۰KB)؛ برای راهنمای تحویل و AI محصول
 
     category = relationship("Category", back_populates="products")
     order_items = relationship("OrderItem", back_populates="product")
