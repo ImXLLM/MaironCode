@@ -409,3 +409,111 @@ async def run_retention_loop() -> None:
             await asyncio.sleep(interval)
     except asyncio.CancelledError:
         raise
+
+
+# ---------- پیگیری ۲۴ ساعته‌ی خریدار (پس از تحویل موفق) ----------
+
+FOLLOWUP_AFTER_SECONDS = 86_400        # یک روز بعد از تحویل
+FOLLOWUP_WINDOW_DAYS = 7               # خریدهای قدیمی‌تر از این دیگر پیام نمی‌گیرند (ضد اسپم)
+FOLLOWUP_BATCH = 50
+
+
+def _followup_keyboard(invoice_id: int):
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⭐ راضی بودم", callback_data=f"fb:up:{invoice_id}"),
+         InlineKeyboardButton(text="⚠️ مشکل داشتم", callback_data=f"fb:down:{invoice_id}")],
+        [InlineKeyboardButton(text="📥 دریافت دوباره فایل", callback_data=f"redl:{invoice_id}")],
+    ])
+
+
+async def send_due_followups(bot, now: int | None = None) -> dict:
+    """پیام پیگیری برای خریدهایی که تحویل شده‌اند و ~۲۴ ساعت از تحویلشان گذشته است.
+
+    هر فاکتور حداکثر یک بار (رویداد analytics از نوع follow_up_sent): بلاک‌کردن بات
+    (TelegramForbiddenError) هم رویداد می‌گیرد تا هرگز دوباره تلاش نشود؛ خطای گذرای
+    شبکه رویداد نمی‌گیرد و تیک بعدی دوباره تلاش می‌کند. پنجره ۷ روزه جلوی بمباران
+    خریداران قدیمی بعد از روشن‌شدن این قابلیت را می‌گیرد.
+    """
+    from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
+
+    from database import AnalyticsEvent, Product
+
+    now = now_ts() if now is None else int(now)
+    due_before = now - FOLLOWUP_AFTER_SECONDS
+    not_before = now - FOLLOWUP_WINDOW_DAYS * DAY
+    async with get_session() as s:
+        already = select(AnalyticsEvent.invoice_id).where(
+            AnalyticsEvent.event_name.in_(["follow_up_sent", "follow_up_blocked"]),
+            AnalyticsEvent.invoice_id.is_not(None))
+        rows = list((await s.execute(
+            select(Invoice).where(
+                Invoice.status == "PAID",
+                Invoice.delivered_at.is_not(None),
+                Invoice.delivered_at <= due_before,
+                Invoice.delivered_at >= not_before,
+                Invoice.id.notin_(already),
+            ).order_by(Invoice.delivered_at).limit(FOLLOWUP_BATCH)
+        )).scalars().all())
+        plan = [(inv.id, inv.user_id, inv.product_id) for inv in rows]
+        names: dict[int, str] = {}
+        product_ids = {pid for _, _, pid in plan if pid}
+        if product_ids:
+            for prod in (await s.execute(select(Product).where(Product.id.in_(product_ids)))).scalars().all():
+                names[prod.id] = prod.name
+
+    sent = blocked = failed = 0
+    for inv_id, user_id, product_id in plan:
+        name = names.get(product_id or 0, "محصول خریداری‌شده")
+        text = (
+            f"📦 حدود یک روز از خرید «{name}» گذشت؛ همه‌چیز درست کار کرد؟\n"
+            "اگر فایل را باز نکرده‌اید، راهنمای داخل خودِ بسته را اول بخوانید. "
+            "رضایتتان را با دکمه‌ها بگویید تا بدانیم کجا بهتر شویم."
+        )
+        try:
+            await bot.send_message(chat_id=user_id, text=text,
+                                   reply_markup=_followup_keyboard(inv_id))
+        except TelegramForbiddenError:
+            event_name, detail = "follow_up_blocked", "blocked"
+            blocked += 1
+        except TelegramAPIError:
+            log.exception("follow-up send failed invoice=%s (will retry next tick)", inv_id)
+            failed += 1
+            continue
+        except Exception:  # noqa: BLE001 - یک خریدار نباید بقیه‌ی صف را متوقف کند
+            log.exception("follow-up send failed invoice=%s (will retry next tick)", inv_id)
+            failed += 1
+            continue
+        else:
+            event_name, detail = "follow_up_sent", ""
+            sent += 1
+        async with get_session() as s:
+            s.add(AnalyticsEvent(user_id=user_id, event_name=event_name, product_id=product_id,
+                                 invoice_id=inv_id, detail=detail, created_at=now))
+            await s.commit()
+    return {"sent": sent, "blocked": blocked, "failed": failed, "due": len(plan)}
+
+
+async def run_followup_loop(bot) -> None:
+    """حلقه‌ی پیگیری: پیش‌فرض روشن (FOLLOWUP_ENABLED=0 خاموشش می‌کند)، هر ساعت یک دور."""
+    if os.getenv("FOLLOWUP_ENABLED", "1").strip() == "0":
+        log.info("follow-up loop disabled (FOLLOWUP_ENABLED=0)")
+        return
+    first_delay = _env_int("FOLLOWUP_FIRST_DELAY_SECONDS", 300)
+    interval = max(300, _env_int("FOLLOWUP_INTERVAL_SECONDS", 3600))
+    log.info("follow-up loop starting (first run in %ss, then every %ss)", first_delay, interval)
+    try:
+        await asyncio.sleep(first_delay)
+        while True:
+            try:
+                result = await send_due_followups(bot)
+                if result.get("due"):
+                    log.info("follow-up cycle: %s", result)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - پیگیری نباید پروسه را بخوابد
+                log.exception("follow-up cycle failed")
+            await asyncio.sleep(interval)
+    except asyncio.CancelledError:
+        raise

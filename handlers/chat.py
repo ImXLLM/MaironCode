@@ -238,14 +238,47 @@ RULES = (
 )
 
 
-async def build_system_prompt() -> str:
-    """پرامپت سیستمی: قوانین رفتاری + هویت فروشگاه + فقط محصولات واقعی فعال."""
+async def build_system_prompt(product_id: int | None = None) -> str:
+    """پرامپت سیستمی: قوانین رفتاری + هویت فروشگاه + فقط محصولات واقعی فعال.
+
+    اگر product_id داده شود (دکمه «سوال درباره این محصول»)، بخش تمرکز روی همان محصول
+    هم اضافه می‌شود تا پاسخ قبل از خرید دقیقاً به همان محصول وصل باشد.
+    """
     catalog = await _catalog_text()
-    return (
+    text = (
         RULES.format(shop=SHOP_NAME)
         + f"\n\nزمان:\n{describe_now()}"
         + f"\n\nفهرست محصولات فعال:\n{catalog}"
     )
+    if product_id:
+        from database import Product, get_session
+
+        try:
+            async with get_session() as s:
+                product = await s.get(Product, int(product_id))
+        except Exception:  # noqa: BLE001 - کانتکست محصول نباید گفتگوی عمومی را خراب کند
+            product = None
+        if product is not None and product.active and product.product_type == "digital":
+            price = product.sale_price_usdt_micro or product.price_usdt_micro
+            price_txt = f"{price / 1_000_000:g} USDT" if price else "قیمت نامشخص"
+            desc = " ".join((product.description or "").split())[:300]
+            long_desc = " ".join((product.long_description or "").split())[:500]
+            focus = (
+                f"\n\nتمرکز این گفتگو (خریدار از صفحه همین محصول آمده است):\n"
+                f"- محصول: {product.name}\n"
+                f"- قیمت: {price_txt}"
+            )
+            if product.version:
+                focus += f"\n- نسخه: {product.version}"
+            if product.license_text:
+                focus += f"\n- لایسنس: {product.license_text}"
+            if desc:
+                focus += f"\n- توضیح: {desc}"
+            if long_desc and long_desc != desc:
+                focus += f"\n- توضیح کامل: {long_desc}"
+            focus += "\nبه سؤال‌های او درباره همین محصول دقیق جواب بده؛ اگر سؤال عمومی فروشگاه بود طبق قوانین بالا جواب بده."
+            text += focus
+    return text
 
 
 _MD_MARKS = re.compile(r"\*\*|__|`|\*")
@@ -284,8 +317,18 @@ async def chat_handler(message: Message, state: FSMContext) -> None:
         return
     day = to_local(now_i).toordinal()
 
+    try:
+        fsm_data = await state.get_data()
+    except Exception:  # noqa: BLE001 - کانتکست محصول اختیاری است
+        fsm_data = {}
+    if not isinstance(fsm_data, dict):
+        fsm_data = {}
+    ai_product_id = fsm_data.get("ai_product_id")
+    if not isinstance(ai_product_id, int):
+        ai_product_id = None
+
     history = _get_history(message.from_user.id)
-    history[0] = {"role": "system", "content": await build_system_prompt()}  # همیشه فهرست تازه
+    history[0] = {"role": "system", "content": await build_system_prompt(ai_product_id)}  # همیشه فهرست تازه
     history.append({"role": "user", "content": message.text})
     _trim(history)
 
@@ -309,6 +352,13 @@ async def chat_handler(message: Message, state: FSMContext) -> None:
         await _record_usage(message.from_user.id, day, int(prompt_tokens), int(completion_tokens))
     except Exception:  # noqa: BLE001 - ثبت مصرف نباید پاسخ آماده را از کاربر بگیرد
         log.exception("could not record AI usage for user %s", message.from_user.id)
+    try:
+        from database import record_analytics_event
+
+        await record_analytics_event(message.from_user.id, "ai_asked", product_id=ai_product_id,
+                                     detail=f"in={int(prompt_tokens)} out={int(completion_tokens)}")
+    except Exception:  # noqa: BLE001 - آنالیتیکس نباید پاسخ را از کاربر بگیرد
+        pass
 
     history.append({"role": "assistant", "content": answer})
     _trim(history)

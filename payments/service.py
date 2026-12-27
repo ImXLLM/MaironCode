@@ -118,6 +118,8 @@ class VerifyOutcome:
     """نتیجه‌ی بررسی هش: «detected» یعنی ثبت شد؛ «pending» یعنی هنوز در شبکه پیدا نشد."""
     state: str
     message: str
+    confirmations: int | None = None
+    required_confirmations: int | None = None
 
 
 async def verify_tx_hash(
@@ -171,6 +173,7 @@ async def verify_tx_hash(
 
         matches = []
         seen_amounts = []
+        seen_micros: list[int] = []
         for log in receipt.get("logs", []):
             if str(log.get("address", "")).lower() != token.address.lower():
                 continue
@@ -182,8 +185,17 @@ async def verify_tx_hash(
                 continue
             micro = raw_to_micro(raw, token.decimals)
             seen_amounts.append(format_micro(micro) if micro is not None else str(raw))
+            if micro is not None:
+                seen_micros.append(micro)
             if micro == inv.expected_micro:
                 matches.append((int(log["logIndex"], 16), raw))
+        confirmations: int | None = None
+        if matches:
+            try:
+                tip = await rpc.block_number()
+                confirmations = max(1, tip - block + 1)
+            except Exception:  # noqa: BLE001 - شمارش تأیید فقط نمایش است؛ تشخیص نباید به آن وابسته شود
+                confirmations = None
     except RpcUnavailable:
         return VerifyOutcome("pending", "شبکه‌ی پرداخت موقتاً در دسترس نیست. چند دقیقه بعد دوباره هش را بفرستید.")
     finally:
@@ -192,6 +204,17 @@ async def verify_tx_hash(
     if not seen_amounts:
         raise PaymentError(f"این تراکنش پرداخت {inv.token} به آدرس فروشگاه ندارد.")
     if not matches:
+        if seen_micros and max(seen_micros) < inv.expected_micro:
+            received = max(seen_micros)
+            shortfall = inv.expected_micro - received
+            raise PaymentError(
+                f"مبلغ دریافتی روی شبکه {format_micro(received)} {inv.token} است، "
+                f"ولی مبلغ صورتحساب دقیقاً {format_micro(inv.expected_micro)} {inv.token} است؛ "
+                f"حدود {format_micro(shortfall)} {inv.token} کسری دارد. "
+                "این پرداخت برای این صورتحساب تأیید نمی‌شود. "
+                "اگر از صرافی ارسال کرده‌اید، کارمزد معمولاً از مبلغ کسر می‌شود؛ مبلغ نهایی رسیده به کیف پول باید دقیقاً مبلغ صورتحساب باشد. "
+                f"برای بررسی واریز انجام‌شده با کد پیگیری {inv.tracking_code or '—'} به پشتیبانی پیام دهید."
+            )
         raise PaymentError(
             f"مبلغ تراکنش {', '.join(seen_amounts)} {inv.token} است، "
             f"ولی باید دقیقاً {format_micro(inv.expected_micro)} {inv.token} باشد. "
@@ -219,7 +242,15 @@ async def verify_tx_hash(
             chain_id=net.chain_id, tx_hash=tx, log_index=log_index, token=token.symbol,
             to_address=deposit, amount_raw=str(raw), block_number=block, invoice_id=invoice_id,
         ))
-    return VerifyOutcome("detected", "✅ تراکنش شما دریافت شد و در انتظار تأیید شبکه است. بعد از تأیید، فایل برایتان ارسال می‌شود.")
+    if confirmations is not None:
+        detected_msg = (
+            f"✅ تراکنش دریافت شد؛ {confirmations} از {net.confirmations} تأیید شبکه رسیده است. "
+            "بعد از تأیید نهایی، فایل برایتان ارسال می‌شود."
+        )
+    else:
+        detected_msg = "✅ تراکنش شما دریافت شد و در انتظار تأیید شبکه است. بعد از تأیید، فایل برایتان ارسال می‌شود."
+    return VerifyOutcome("detected", detected_msg, confirmations=confirmations,
+                         required_confirmations=int(net.confirmations))
 
 
 async def _still_on_chain(rpc: RpcClient, inv: Invoice) -> bool:

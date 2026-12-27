@@ -21,6 +21,9 @@ class Invoice(Base):
     status = Column(String(12), nullable=False, default="PENDING", index=True)
     tx_hash = Column(String(66), nullable=True)
     block_number = Column(BigInteger, nullable=True)
+    # پیام «در انتظار تأیید» (پیام خودِ بات در چت خریدار) که بعد از ثبت هش ذخیره می‌شود؛
+    # ورکر همان را زنده با شمارش تأییدها ویرایش می‌کند و در PAID پاکش می‌کند. NULL = بدون پیام وضعیت.
+    status_message_id = Column(BigInteger, nullable=True)
     reorg_strikes = Column(Integer, nullable=False, default=0, server_default="0")  # بررسی‌های پیاپی بی‌نتیجه
     tracking_code = Column(String(16), nullable=True, unique=True)  # کد پیگیری که خریدار در گزارش مشکل می‌فرستد
     created_at = Column(BigInteger, nullable=False)

@@ -10,11 +10,12 @@ from aiogram.types import (
 )
 from sqlalchemy import select
 
-from database import Product, get_session
+from database import AnalyticsEvent, Product, get_session
 from handlers.keyboards import BTN_PURCHASES
 from payments.models import Invoice
 from payments.usdt import format_micro
 from payments.worker import _send_product
+from timeutil import now_ts
 
 router = Router()
 MAX_LIST = 10
@@ -69,6 +70,43 @@ async def redeliver(cb: CallbackQuery) -> None:
     _redeliveries[inv_id] = used + 1
     await cb.answer("در حال ارسال…")
     try:
-        await _send_product(cb.bot, cb.from_user.id, product)
+        await _send_product(cb.bot, cb.from_user.id, product, invoice_id=inv_id)
     except Exception as exc:  # noqa: BLE001 - خطای تحویل به خریدار نشان داده می‌شود
         await cb.message.answer(f"⚠️ ارسال فایل ناموفق بود: {exc}\nچند دقیقه دیگر دوباره امتحان کنید یا از پشتیبانی کمک بگیرید.")
+
+
+@router.callback_query(F.data.startswith("fb:"))
+async def on_feedback(cb: CallbackQuery) -> None:
+    """بازخورد یک‌کلیکی بعد از تحویل؛ برای هر خرید فقط یک رأی، فقط از صاحب خرید."""
+    parts = (cb.data or "").split(":")
+    if len(parts) != 3 or parts[1] not in ("up", "down") or not parts[2].isdigit():
+        await cb.answer("درخواست نامعتبر است.", show_alert=True)
+        return
+    sentiment, inv_id = parts[1], int(parts[2])
+    event_name = "feedback_up" if sentiment == "up" else "feedback_down"
+    async with get_session() as s:
+        inv = await s.get(Invoice, inv_id)
+        if inv is None or inv.user_id != cb.from_user.id or inv.status != "PAID":
+            await cb.answer("این خرید پیدا نشد.", show_alert=True)
+            return
+        existing = (await s.execute(
+            select(AnalyticsEvent.id).where(
+                AnalyticsEvent.user_id == cb.from_user.id,
+                AnalyticsEvent.invoice_id == inv_id,
+                AnalyticsEvent.event_name.in_(["feedback_up", "feedback_down"]),
+            ).limit(1)
+        )).first()
+        if existing is not None:
+            await cb.answer("بازخورد شما قبلاً ثبت شده است.", show_alert=True)
+            return
+        s.add(AnalyticsEvent(user_id=cb.from_user.id, event_name=event_name,
+                             product_id=inv.product_id, invoice_id=inv_id,
+                             detail=sentiment, created_at=now_ts()))
+    if sentiment == "up":
+        await cb.answer("ممنون از بازخوردتان ⭐", show_alert=True)
+    else:
+        await cb.answer("بازخورد شما ثبت شد.", show_alert=True)
+        await cb.message.answer(
+            "متأسفیم که تجربه خوبی نداشتید. برای رفع مشکل، از دکمه «📞 پشتیبانی» در منوی اصلی پیام دهید؛ "
+            "فایل خریداری‌شده هم همیشه در «📥 خریدهای من» در دسترس است."
+        )

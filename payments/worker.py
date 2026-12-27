@@ -7,11 +7,12 @@ import os
 from pathlib import Path
 
 from aiogram import Bot
-from aiogram.types import FSInputFile
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
+from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy import func, or_, select, text
 
 import database
-from database import Product, get_session
+from database import AnalyticsEvent, Product, get_session
 from payments import catalog, storage
 from payments.health import record_beat
 from payments.models import Invoice
@@ -95,10 +96,28 @@ class _InstanceLock:
                 self._fd = None
 
 
-async def _send_product(bot: Bot, user_id: int, product: Product) -> None:
+def _feedback_keyboard(invoice_id: int | None) -> InlineKeyboardMarkup | None:
+    if invoice_id is None:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="⭐ راضی بودم", callback_data=f"fb:up:{invoice_id}"),
+        InlineKeyboardButton(text="⚠️ مشکل داشتم", callback_data=f"fb:down:{invoice_id}"),
+    ]])
+
+
+_NEXT_STEPS = (
+    "\n\n🚀 قدم بعدی:\n"
+    "۱) فایل را دانلود و از حالت فشرده خارج کنید.\n"
+    "۲) اگر فایل راهنما داخل بسته است، اول آن را بخوانید.\n"
+    "📥 این خرید همیشه در بخش «خریدهای من» در دسترس است."
+)
+
+
+async def _send_product(bot: Bot, user_id: int, product: Product, invoice_id: int | None = None) -> None:
     caption = f"✅ پرداخت شما تأیید شد.\n📦 {product.name}"
     if product.version:
         caption += f" (نسخه {product.version})"
+    caption += _NEXT_STEPS
     if product.license_text:
         caption += f"\n\nلایسنس:\n{product.license_text}"
 
@@ -113,7 +132,8 @@ async def _send_product(bot: Bot, user_id: int, product: Product) -> None:
     effective_size = local_size if local_size is not None else (product.file_size or 0)
 
     if local_size is not None and effective_size <= storage.MAX_TELEGRAM_UPLOAD:
-        await bot.send_document(chat_id=user_id, document=FSInputFile(str(local_path)), caption=caption[:1024])
+        await bot.send_document(chat_id=user_id, document=FSInputFile(str(local_path)), caption=caption[:1024],
+                                reply_markup=_feedback_keyboard(invoice_id))
         return
     if product.r2_key:
         try:
@@ -123,7 +143,7 @@ async def _send_product(bot: Bot, user_id: int, product: Product) -> None:
         tail = f"\n\n⬇️ لینک دانلود (فقط ۵ دقیقه معتبر است، در صورت انقضا دوباره اطلاع دهید):\n{url}"
         room = TELEGRAM_TEXT_LIMIT - len(tail)
         head = caption if len(caption) <= room else caption[: max(0, room - 1)] + "…"  # حد ۴۰۹۶ تلگرام
-        await bot.send_message(chat_id=user_id, text=head + tail)
+        await bot.send_message(chat_id=user_id, text=head + tail, reply_markup=_feedback_keyboard(invoice_id))
         return
     if local_path is not None and local_size is None:
         raise DeliveryError(f"فایل محصول روی دیسک پیدا نشد: {local_path}")
@@ -211,7 +231,7 @@ async def deliver_paid(bot: Bot, now: int | None = None) -> int:
             try:
                 if product is None:
                     raise DeliveryError("محصول این صورتحساب پیدا نشد")
-                await _send_product(bot, inv.user_id, product)
+                await _send_product(bot, inv.user_id, product, invoice_id=inv.id)
             except Exception as exc:  # noqa: BLE001 - خطا ثبت می‌شود و در تیک بعدی دوباره تلاش می‌شود
                 inv.delivery_claimed_at = None
                 inv.delivery_error = str(exc)[:500]
@@ -226,6 +246,8 @@ async def deliver_paid(bot: Bot, now: int | None = None) -> int:
             inv.delivery_error = None
             inv.delivery_claimed_at = None
             record_event(s, inv.id, "DELIVERED", "", now)
+            s.add(AnalyticsEvent(user_id=inv.user_id, event_name="order_completed",
+                                 product_id=inv.product_id, invoice_id=inv.id, detail="", created_at=now))
             delivered += 1
     return delivered
 
@@ -294,6 +316,83 @@ def owner_id() -> int | None:
     return int(raw) if raw.isdigit() else None
 
 
+# آخرین شمارش تأییدی که روی پیام وضعیت نشان داده شد؛ از ویرایش‌های بی‌دلیل و محدودیت نرخ تلگرام جلوگیری می‌کند.
+_STATUS_SHOWN: dict[int, int] = {}
+
+
+async def refresh_status_messages(bot: Bot, nets: dict[str, Network], report: dict) -> None:
+    """ویرایش زنده‌ی پیام «در انتظار تأیید» خریدار با شمارش تأییدها (بدون RPC اضافه).
+
+    نوک زنجیره از گزارش همین تیک settle_tick می‌آید. فقط وقتی شمارش عوض شده ویرایش می‌شود
+    (تیک ۱۵ ثانیه‌ای یعنی سقف ویرایش ≈ هر ۱۵ ثانیه برای هر فاکتور، و عملاً فقط با تغییر بلاک).
+    هر خطا فقط همان پیام را رد می‌کند؛ مسیر تسویه/تحویل هرگز به این ویرایش‌ها وابسته نیست.
+    """
+    for key, net in nets.items():
+        entry = report.get(key)
+        tip = entry.get("tip") if isinstance(entry, dict) else None
+        if tip is None:
+            continue
+        async with get_session() as s:
+            rows = list((await s.execute(
+                select(Invoice).where(
+                    Invoice.network == key,
+                    Invoice.status.in_(["DETECTED", "PAID"]),
+                    Invoice.status_message_id.is_not(None),
+                ).order_by(Invoice.id).limit(100)
+            )).scalars().all())
+            plan = [(inv.id, inv.user_id, inv.status, inv.status_message_id, inv.block_number,
+                     inv.tracking_code) for inv in rows]
+        clear_ids: list[int] = []
+        for inv_id, user_id, status, msg_id, block, tracking in plan:
+            if status == "PAID":
+                text = "✅ پرداخت شما تأیید شد؛ فایل در پیام بعدی ارسال می‌شود."
+                shown_key = None
+            else:  # DETECTED
+                if block is None:
+                    continue
+                conf = max(1, int(tip) - int(block) + 1)
+                if conf >= net.confirmations:
+                    continue  # تیک بعدی PAID می‌شود و متن نهایی می‌گیرد
+                if _STATUS_SHOWN.get(inv_id) == conf:
+                    continue
+                text = (f"⏳ تراکنش ثبت شد؛ {conf} از {net.confirmations} تأیید شبکه رسیده است.\n"
+                        "بعد از تأیید نهایی، فایل خودکار ارسال می‌شود."
+                        + (f"\n🔖 کد پیگیری: {tracking}" if tracking else ""))
+                shown_key = conf
+            try:
+                await bot.edit_message_text(chat_id=user_id, message_id=msg_id, text=text)
+            except TelegramBadRequest as exc:
+                if "message is not modified" in str(exc).lower():
+                    if shown_key is not None:
+                        _STATUS_SHOWN[inv_id] = shown_key
+                    if status == "PAID":
+                        clear_ids.append(inv_id)
+                    continue
+                clear_ids.append(inv_id)  # پیام پاک/قدیمی شده؛ دیگر دنبالش نمی‌رویم
+                continue
+            except TelegramForbiddenError:
+                clear_ids.append(inv_id)  # خریدار بات را بلاک کرده؛ تحویل هم ناممکن است، ولی پیگیری نکن
+                continue
+            except TelegramAPIError:
+                log.debug("status message edit failed invoice=%s", inv_id, exc_info=True)
+                continue
+            except Exception:  # noqa: BLE001 - ویرایش وضعیت نباید تیک پرداخت را بخواباند
+                log.debug("status message edit failed invoice=%s", inv_id, exc_info=True)
+                continue
+            if shown_key is not None:
+                _STATUS_SHOWN[inv_id] = shown_key
+            if status == "PAID":
+                clear_ids.append(inv_id)
+        if clear_ids:
+            async with get_session() as s:
+                for inv_id in clear_ids:
+                    inv = await s.get(Invoice, inv_id)
+                    if inv is not None:
+                        inv.status_message_id = None
+                    _STATUS_SHOWN.pop(inv_id, None)
+                await s.commit()
+
+
 async def payment_tick(bot: Bot, nets: dict[str, Network],
                        breaker: RpcCircuitBreaker | None = None) -> dict:
     report: dict = {}
@@ -308,6 +407,12 @@ async def payment_tick(bot: Bot, nets: dict[str, Network],
             report[key] = {"error": str(exc)}
         finally:
             await rpc.aclose()
+    try:
+        await refresh_status_messages(bot, nets, report)
+    except asyncio.CancelledError:
+        raise
+    except Exception:  # noqa: BLE001 - ویرایش پیام وضعیت نباید تحویل را عقب بیندازد
+        log.exception("status message refresh failed")
     report["delivered"] = await deliver_paid(bot)
     errors = [f"{k}: {v['error']}" for k, v in report.items() if isinstance(v, dict) and "error" in v]
     await record_beat(now_ts(), error="; ".join(errors) or None)

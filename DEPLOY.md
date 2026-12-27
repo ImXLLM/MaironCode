@@ -30,6 +30,7 @@
 | `TELEGRAM_MIN_INTERVAL_SECONDS` / `TELEGRAM_GLOBAL_RATE_PER_SEC` | اختیاری (پیش‌فرض `0` = خاموش) | تراتل آپدیت‌های ورودی (فاز ۶): فاصله حداقل هر کاربر / نرخ سراسری پردازش |
 | `MONITOR_INTERVAL_SECONDS` (پیش‌فرض `30`)، `MONITOR_PAYMENT_STALE_SECONDS` (پیش‌فرض `120`)، `MONITOR_PAYMENT_OK_STALE_SECONDS` (پیش‌فرض `90`)، `MONITOR_BACKUP_STALE_SECONDS` (پیش‌فرض `7200`)، `MONITOR_FULL_BACKUP_STALE_SECONDS` (پیش‌فرض `1209600`) | اختیاری | آستانه‌های هشدار مانیتورینگ فاز ۷؛ فرمان مالک: `/status` |
 | `RETENTION_ENABLED` (پیش‌فرض `0`)، `RETENTION_EXPIRED_DAYS` (`90`)، `RETENTION_EVENTS_DAYS` (`365`)، `RETENTION_FSM_DAYS` (`30`)، `RETENTION_AI_USAGE_DAYS` (`2`، حداقل `2`)، `RETENTION_ARCHIVE_DIR` | اختیاری | نگهداری داده فاز ۸؛ آرشیو سرد رویدادها/فاکتورهای EXPIRED (فایل در پوشه محصول ← داخل بک‌آپ کامل)؛ پاک‌سازی `ai_usage` کهنه همیشه فعال است |
+| `FOLLOWUP_ENABLED` (پیش‌فرض `1`)، `FOLLOWUP_FIRST_DELAY_SECONDS` (`300`)، `FOLLOWUP_INTERVAL_SECONDS` (`3600`) | اختیاری | پیگیری ۲۴ ساعته خریدار بعد از تحویل موفق؛ هر فاکتور حداکثر یک پیام (ضد تکرار با `analytics_events`)، فقط تا ۷ روز بعد از تحویل؛ بلوک‌کردن بات دائمی از صف حذف می‌شود |
 | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` | اسم سرویس دیتابیس باید دقیقاً `Postgres` باشد |
 | `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` | اختیاری (پیش‌فرض ۵/۵) | فقط PostgreSQL؛ سایز connection pool بات |
 | `DEPOSIT_ADDRESS_BSC` | آدرس عمومی ولت دریافت | **فقط آدرس عمومی**، هرگز کلید خصوصی |

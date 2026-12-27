@@ -56,7 +56,7 @@ async def test_claim_is_committed_before_send(db, monkeypatch):
     """در لحظه‌ی هر ارسال، دقیقاً یک فاکتور ادعا شده و تحویل‌نشده است (همان که الان فرستاده می‌شود)."""
     observed = []
 
-    async def send(bot, user_id, product):
+    async def send(bot, user_id, product, **_kw):
         async with db() as s:
             claimed = (await s.execute(select(Invoice).where(
                 Invoice.delivery_claimed_at.is_not(None), Invoice.delivered_at.is_(None)))).scalars().all()
@@ -72,7 +72,7 @@ async def test_claim_is_committed_before_send(db, monkeypatch):
 async def test_each_success_is_committed_immediately(db, monkeypatch):
     calls = {"n": 0}
 
-    async def send(bot, user_id, product):
+    async def send(bot, user_id, product, **_kw):
         calls["n"] += 1
         if calls["n"] == 2:
             raise KeyboardInterrupt  # محاکات کرش وسط کار (BaseException، نه خطای عادی)
@@ -98,7 +98,7 @@ async def test_stale_claim_is_never_resent_and_owner_is_alerted_once(db, monkeyp
 
     sent = []
 
-    async def send(bot, user_id, product):
+    async def send(bot, user_id, product, **_kw):
         sent.append(user_id)
 
     monkeypatch.setattr(worker, "_send_product", send)
@@ -119,7 +119,7 @@ async def test_stale_claim_is_never_resent_and_owner_is_alerted_once(db, monkeyp
 async def test_failure_releases_claim_and_retries_later(db, monkeypatch):
     state = {"fail": True}
 
-    async def send(bot, user_id, product):
+    async def send(bot, user_id, product, **_kw):
         if state["fail"]:
             raise RuntimeError("network down")
 

@@ -8,7 +8,9 @@
 """
 from __future__ import annotations
 
+import logging
 import os
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -46,6 +48,8 @@ if _url.startswith("postgresql://"):
     _url = _url.replace("postgresql://", "postgresql+asyncpg://", 1)
 
 DATABASE_URL = _url
+
+log = logging.getLogger(__name__)
 
 
 class Base(DeclarativeBase):
@@ -292,6 +296,27 @@ class FsmState(Base):
     updated_at: int = Column(BigInteger, nullable=False, default=0, server_default="0")
 
 
+class AnalyticsEvent(Base):
+    """رویدادهای قیف مشتری (start/product_view/invoice_created/...) برای گزارش مالک.
+
+    فقط برای اندازه‌گیری است، نه منطق پول: ثبت آن best-effort است و نباید مسیر خرید را خراب کند.
+    created_at یونیکس UTC است (هم‌سبک بقیه جدول‌ها)؛ detail حداکثر ۲۰۰ کاراکتر و بدون PII اضافه.
+    """
+    __tablename__ = "analytics_events"
+    __table_args__ = (
+        Index("ix_analytics_event_created", "event_name", "created_at"),
+        Index("ix_analytics_user_created", "user_id", "created_at"),
+    )
+
+    id: int = Column(Integer, primary_key=True, autoincrement=True)
+    user_id: int = Column(BigInteger, nullable=False, index=True)  # آیدی تلگرام
+    event_name: str = Column(String(32), nullable=False, index=True)
+    product_id: int | None = Column(Integer, nullable=True, index=True)
+    invoice_id: int | None = Column(Integer, nullable=True, index=True)
+    detail: str = Column(String(200), nullable=False, default="", server_default="")
+    created_at: int = Column(BigInteger, nullable=False, index=True)
+
+
 async def init_db() -> None:
     """ساخت جدول‌ها و افزودن ستون‌های جدید به جدول‌های قدیمی."""
     import payments.models  # noqa: F401  (ثبت جدول‌های پرداخت)
@@ -312,3 +337,21 @@ async def get_session() -> AsyncIterator[AsyncSession]:
         except Exception:
             await session.rollback()
             raise
+
+
+async def record_analytics_event(user_id: int, event_name: str, *, product_id: int | None = None,
+                                 invoice_id: int | None = None, detail: str = "",
+                                 now: int | None = None) -> bool:
+    """ثبت best-effort رویداد قیف؛ خطا فقط لاگ می‌شود و مسیر مشتری را نمی‌شکند."""
+    try:
+        async with get_session() as s:
+            s.add(AnalyticsEvent(
+                user_id=int(user_id), event_name=str(event_name)[:32],
+                product_id=product_id, invoice_id=invoice_id,
+                detail=str(detail or "")[:200],
+                created_at=int(time.time()) if now is None else int(now),
+            ))
+        return True
+    except Exception:  # noqa: BLE001 - آنالیتیکس نباید خرید/تحویل را خراب کند
+        log.warning("analytics event failed name=%s user=%s", event_name, user_id, exc_info=True)
+        return False

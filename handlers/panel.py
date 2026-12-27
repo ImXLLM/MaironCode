@@ -20,12 +20,13 @@ from aiogram.types import (
 )
 from sqlalchemy import func, select
 
-from database import SupportTicket, get_session
+from database import AiUsage, AnalyticsEvent, SupportTicket, get_session
 from handlers import support
 from handlers.keyboards import (
     BTN_DATABASE,
     BTN_HEALTH,
     BTN_LOOKUP,
+    BTN_METRICS,
     BTN_PANEL,
     BTN_TICKETS,
     BTN_TREASURY,
@@ -48,7 +49,7 @@ from handlers.owner import is_owner
 from monitoring import fmt_age
 from retention import storage_report
 from payments.health import read_status
-from payments.models import Invoice
+from payments.models import Invoice, PaymentIssue
 from payments.networks import load_networks
 from payments.rpc import METRICS
 from payments.treasury import read_balances
@@ -562,3 +563,83 @@ async def cmd_status(message: Message, state: FSMContext) -> None:
             lines.append(f"• {url}: {c['ok']}/{c['fail']}/{c['rl']}")
 
     await message.answer("\n".join(lines), reply_markup=panel_keyboard())
+
+
+def _pct_text(num: int, den: int) -> str:
+    return f"{num / den * 100:.1f}٪" if den else "—"
+
+
+async def build_metrics_report(now: int | None = None) -> str:
+    """گزارش قیف ۷ روز گذشته: رویدادهای analytics + فاکتور/تیکت/AI از همان دیتابیس.
+
+    North Star (از نقشه مسیر): سفارش‌های تحویل‌شده بدون اصطکاک ÷ فاکتورهای ساخته‌شده.
+    تیکت به فاکتور مستقیم وصل نیست، پس «بدون تیکت» با تیکت‌های بازه تقریب زده می‌شود.
+    """
+    now = now_ts() if now is None else int(now)
+    since = now - 7 * 86_400
+    async with get_session() as s:
+        event_rows = (await s.execute(
+            select(AnalyticsEvent.event_name, func.count(AnalyticsEvent.id))
+            .where(AnalyticsEvent.created_at >= since)
+            .group_by(AnalyticsEvent.event_name)
+        )).all()
+        invoices_created = (await s.execute(
+            select(func.count(Invoice.id)).where(Invoice.created_at >= since)
+        )).scalar_one()
+        paid_at = func.coalesce(Invoice.paid_at, Invoice.created_at)
+        delivered = (await s.execute(
+            select(func.count(Invoice.id)).where(
+                Invoice.status == "PAID", Invoice.delivered_at.is_not(None), paid_at >= since)
+        )).scalar_one()
+        expired = (await s.execute(
+            select(func.count(Invoice.id)).where(Invoice.status == "EXPIRED", Invoice.created_at >= since)
+        )).scalar_one()
+        issues = (await s.execute(
+            select(func.count(PaymentIssue.id)).where(PaymentIssue.created_at >= since)
+        )).scalar_one()
+        ai_cost_micro = (await s.execute(
+            select(func.coalesce(func.sum(AiUsage.cost_micro), 0)).where(AiUsage.updated_at >= since)
+        )).scalar_one()
+    events = {str(name): int(cnt) for name, cnt in event_rows}
+    starts = events.get("start", 0)
+    views = events.get("product_view", 0)
+    tx_ok = events.get("tx_submitted", 0)
+    tickets = events.get("ticket_created", 0)
+    completed_fb = events.get("order_completed", 0)
+    zero_touch = max(0, int(delivered) - int(issues))
+    ai_usd = int(ai_cost_micro) / 1_000_000
+    lines = [
+        "📈 گزارش قیف فروش — ۷ روز گذشته",
+        "",
+        f"👥 شروع (/start): {starts}",
+        f"👀 مشاهده محصول: {views} ({_pct_text(views, starts)} از شروع)",
+        f"🧾 فاکتور ساخته‌شده: {int(invoices_created)} ({_pct_text(int(invoices_created), views)} از مشاهده‌ها)",
+        f"🔗 هش ثبت و تشخیص‌شده: {tx_ok} ({_pct_text(tx_ok, int(invoices_created))} از فاکتورها)",
+        f"✅ تحویل موفق: {int(delivered)} ({_pct_text(int(delivered), tx_ok)} از هش‌ها)",
+        "",
+        "🎯 North Star — تحویل بدون اصطکاک ÷ فاکتور:",
+        f"{_pct_text(zero_touch, int(invoices_created))}  ({zero_touch} از {int(invoices_created)})",
+        "",
+        "🚨 اصطکاک و نگهبان‌ها:",
+        f"• فاکتور منقضی: {int(expired)}",
+        f"• مشکل پرداخت ثبت‌شده: {int(issues)}",
+        f"• تیکت تازه: {tickets} ({_pct_text(tickets, int(delivered))} نسبت به تحویل موفق)",
+        f"• هزینه AI: ${ai_usd:.2f}" + (f" (به‌ازای هر تحویل: ${ai_usd / int(delivered):.3f})" if delivered else ""),
+        f"• بازخورد: 👍 {events.get('feedback_up', 0)} / 👎 {events.get('feedback_down', 0)}",
+        f"• پیگیری ۲۴ ساعته: ارسال‌شده {events.get('follow_up_sent', 0)} (بلاک‌کرده‌ها: {events.get('follow_up_blocked', 0)})",
+        f"• سؤال AI: {events.get('ai_asked', 0)} پیام (بازشدن از محصول: {events.get('ai_product_opened', 0)}؛ تکمیل تحویل ثبت‌شده: {completed_fb})",
+    ]
+    rep = await _safe_storage_report()
+    if rep and int(rep.get("files_used_bytes") or 0) > 300_000_000:
+        lines.append(f"⚠️ حجم فایل‌های Volume از هشدار 300MB گذشت: {_fmt_bytes(rep.get('files_used_bytes'))}")
+    return "\n".join(lines)
+
+
+@router.message(Command("metrics"))
+@router.message(F.text == BTN_METRICS)
+async def cmd_metrics(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    if not is_owner(message.from_user.id):
+        await message.answer(DENIED, reply_markup=main_menu_keyboard(message.from_user.id))
+        return
+    await message.answer(await build_metrics_report(), reply_markup=panel_keyboard())

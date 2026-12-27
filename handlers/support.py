@@ -25,7 +25,7 @@ from aiogram.types import (
 )
 from sqlalchemy import select, update
 
-from database import SupportMessage, SupportTicket, get_session
+from database import AnalyticsEvent, SupportMessage, SupportTicket, get_session
 from handlers.keyboards import (
     BTN_BACK,
     BTN_SUPPORT,
@@ -90,6 +90,8 @@ async def record_buyer_message(user_id: int, name: str, username: str | None, te
                                    status=OPEN, created_at=now, updated_at=now)
             s.add(ticket)
             await s.flush()
+            s.add(AnalyticsEvent(user_id=user_id, event_name="ticket_created", detail="",
+                                 created_at=now))
         else:
             ticket.status = OPEN
             ticket.updated_at = now

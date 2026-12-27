@@ -9,6 +9,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message
 
+from database import record_analytics_event
 from handlers.buy import search_digital, send_digital_catalog
 from handlers.keyboards import (
     BTN_ADD,
@@ -34,14 +35,16 @@ class SearchState(StatesGroup):
 
 
 WELCOME = (
-    "👋 به فروشگاه دیجیتال خوش آمدید.\n"
-    "از منو یک گزینه را انتخاب کنید."
+    "👋 به فروشگاه دیجیتال مایورون خوش آمدید.\n"
+    "🛍 محصولات دیجیتال با تحویل خودکار بعد از پرداخت USDT روی شبکه BSC.\n"
+    "برای شروع خرید، «🛍 فروشگاه» را بزنید؛ سؤال درباره هر محصول را هم می‌توانید همان‌جا از AI بپرسید."
 )
 
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext) -> None:
     await state.clear()
+    await record_analytics_event(message.from_user.id, "start")
     await message.answer(WELCOME, reply_markup=main_menu_keyboard(message.from_user.id))
 
 
@@ -79,6 +82,11 @@ async def run_search(message: Message, state: FSMContext) -> None:
 @router.message(F.text == BTN_AI)
 async def start_ai(message: Message, state: FSMContext) -> None:
     await state.set_state(AiChat.active)
+    try:
+        await state.update_data(ai_product_id=None)  # ورود از منوی اصلی = بدون کانتکست محصول خاص
+    except Exception:  # noqa: BLE001 - در تست‌های موک ممکن است update_data نباشد
+        pass
+    await record_analytics_event(message.from_user.id, "ai_opened")
     await message.answer(
         "💬 گفتگو با هوش مصنوعی فعال شد. سؤالتان را بنویسید.\n"
         "برای خروج «🔙 بازگشت به منو» را بزنید.",

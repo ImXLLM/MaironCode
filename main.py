@@ -17,7 +17,7 @@ from fsm_storage import DatabaseStorage
 from handlers import buy, chat, issues, menu, owner, panel, purchases, sales, support
 from monitoring import run_monitor_loop
 from payments.worker import run_payment_loop
-from retention import run_retention_loop
+from retention import run_followup_loop, run_retention_loop
 from ratelimit import throttle_middleware_from_env
 
 # لاگ‌گیری برای مشاهده بهتر رویدادها (مفید در اجرای واقعی و دیباگ)
@@ -118,6 +118,7 @@ async def main() -> None:
     backup_task = asyncio.create_task(run_backup_loop(bot, owner_id))
     monitor_task = asyncio.create_task(run_monitor_loop(bot, owner_id))
     retention_task = asyncio.create_task(run_retention_loop())
+    followup_task = asyncio.create_task(run_followup_loop(bot))
     print("✅ Bot started. Press Ctrl+C to stop.")
     try:
         await dp.start_polling(bot)
@@ -126,6 +127,7 @@ async def main() -> None:
         backup_task.cancel()
         monitor_task.cancel()
         retention_task.cancel()
+        followup_task.cancel()
 
 
 if __name__ == "__main__":
