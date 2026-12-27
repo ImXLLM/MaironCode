@@ -16,8 +16,8 @@ from dataclasses import dataclass
 
 from sqlalchemy import func, select
 
-from database import get_session
-from payments.models import ConsumedTransfer, Invoice, PaymentIssue, ScanState
+from database import AnalyticsEvent, get_session
+from payments.models import ConsumedTransfer, Coupon, CouponRedemption, Invoice, PaymentIssue, ScanState
 from payments.networks import Network
 from payments.rpc import RpcClient, RpcUnavailable
 from payments.timeline import record_event
@@ -53,6 +53,8 @@ async def new_tracking_code(s) -> str:
     raise PaymentError("ساخت کد پیگیری انجام نشد، دوباره تلاش کنید")
 
 
+COUPON_FLOOR_MICRO = 500_000  # مبلغ پس از تخفیف هرگز زیر ۰٫۵ USDT نمی‌رود (امنیت مبلغ یکتا)
+
 async def create_invoice(
     user_id: int,
     base_micro: int,
@@ -62,6 +64,8 @@ async def create_invoice(
     ttl: int = INVOICE_TTL_SECS,
     now: int | None = None,
     rand: Callable[[], int] = lambda: secrets.randbits(32),
+    coupon_id: int | None = None,
+    discount_micro: int | None = None,
 ) -> Invoice:
     if base_micro <= 0:
         raise PaymentError("قیمت باید مثبت باشد")
@@ -107,11 +111,79 @@ async def create_invoice(
             created_at=now,
             expires_at=now + ttl,
             tracking_code=await new_tracking_code(s),
+            coupon_id=coupon_id,
+            discount_micro=discount_micro,
         )
         s.add(inv)
         await s.flush()
         record_event(s, inv.id, "CREATED", f"مبلغ {format_micro(expected)} {token.symbol}", now)
         return inv
+
+
+def coupon_discount_micro(base_micro: int, coupon: Coupon) -> int:
+    """مبلغ تخفیف (میکرو) روی قیمت پایه، قبل از جیتر. درصد صحیح، کف صفر و سقف خودِ قیمت."""
+    if coupon.discount_type == "PERCENT":
+        disc = int(base_micro) * int(coupon.discount_value) // 100
+    else:  # FIXED: مقدار ثابت میکرو-USDT
+        disc = int(coupon.discount_value)
+    return max(0, min(int(base_micro), disc))
+
+
+async def validate_coupon(code: str, user_id: int, base_micro: int, now: int | None = None) -> Coupon:
+    """اعتبارسنجی کد تخفیفِ خریدار؛ خطاها پیام فارسی آماده نمایش به خریدارند.
+
+    سهمیه روی PENDING نمی‌سوزد: ظرفیت با «مصرف قطعی PAID + فاکتورهای بازِ آن کوپن» سنجیده می‌شود
+    و هر کاربر برای هر کوپن فقط یک خرید PAID دارد. ثبت مصرف قطعی در redeem_coupon (گذار به PAID).
+    """
+    norm = (code or "").strip().upper()
+    if not norm:
+        raise PaymentError("کد تخفیف را وارد کنید.")
+    ts = _now() if now is None else int(now)
+    async with get_session() as s:
+        coupon = (await s.execute(select(Coupon).where(Coupon.code == norm))).scalars().first()
+        if coupon is None or not coupon.is_active:
+            raise PaymentError("این کد تخفیف معتبر نیست.")
+        if coupon.expires_at is not None and int(coupon.expires_at) < ts:
+            raise PaymentError("مهلت این کد تخفیف تمام شده است.")
+        used_by_me = (await s.execute(
+            select(CouponRedemption.id).where(
+                CouponRedemption.coupon_id == coupon.id,
+                CouponRedemption.user_id == user_id).limit(1))).first()
+        if used_by_me is not None:
+            raise PaymentError("قبلاً از این کد تخفیف استفاده کرده‌اید.")
+        if coupon.max_uses is not None:
+            pending_stmt = (
+                select(func.count(Invoice.id))
+                .where(
+                    Invoice.coupon_id == coupon.id,
+                    Invoice.status.in_(["PENDING", "DETECTED", "UNDERPAID"]),
+                )
+            )
+            pending = int((await s.execute(pending_stmt)).scalar_one())
+            if int(coupon.used_count or 0) + pending >= int(coupon.max_uses):
+                raise PaymentError("ظرفیت این کد تخفیف تکمیل شده است.")
+        disc = coupon_discount_micro(int(base_micro), coupon)
+        if int(base_micro) - disc < COUPON_FLOOR_MICRO:
+            raise PaymentError("مبلغ پس از تخفیف کمتر از حد نصاب است (حداقل ۰٫۵ USDT). مبلغ بدون کد صادر می‌شود.")
+        return coupon
+
+
+async def redeem_coupon(s, inv: Invoice, now: int) -> None:
+    """ثبت مصرف قطعی کوپن روی نشست جاری؛ فقط در گذار به PAID صدا زده می‌شود (idempotent)."""
+    if not getattr(inv, "coupon_id", None):
+        return
+    exists = (await s.execute(
+        select(CouponRedemption.id).where(CouponRedemption.invoice_id == inv.id).limit(1))).first()
+    if exists is not None:
+        return
+    coupon = await s.get(Coupon, inv.coupon_id)
+    s.add(CouponRedemption(coupon_id=inv.coupon_id, user_id=inv.user_id,
+                           invoice_id=inv.id, created_at=now))
+    if coupon is not None:
+        coupon.used_count = int(coupon.used_count or 0) + 1
+    s.add(AnalyticsEvent(user_id=inv.user_id, event_name="coupon_redeemed",
+                         product_id=inv.product_id, invoice_id=inv.id,
+                         detail=(coupon.code if coupon else ""), created_at=now))
 
 
 @dataclass
@@ -398,6 +470,7 @@ async def _settle(tip: int, net: Network, rpc: RpcClient, now: int | None = None
                     inv.status = "PAID"
                     inv.paid_at = now
                     record_event(s, inv.id, "PAID", f"{tip - inv.block_number + 1} تأیید", now)
+                    await redeem_coupon(s, inv, now)
                     paid.append(inv.id)
                 continue
             inv.reorg_strikes = (inv.reorg_strikes or 0) + 1

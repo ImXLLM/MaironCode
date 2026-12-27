@@ -66,6 +66,10 @@ class Category(Base):
     id: int = Column(Integer, primary_key=True, autoincrement=True)
     name: str = Column(String(100), nullable=False, unique=True)
     description: str | None = Column(Text, nullable=True)
+    # مسطح می‌ماند (زیردسته در تلگرام سردرگم‌کننده است)؛ فقط ترتیب و آیکن و نمایش/پنهان.
+    sort_order: int = Column(Integer, nullable=False, default=0, server_default="0")
+    icon: str | None = Column(String(10), nullable=True)
+    is_active: bool = Column(Boolean, nullable=False, default=True, server_default=text("true"))
 
     products = relationship("Product", back_populates="category", cascade="all, delete-orphan")
 
@@ -100,6 +104,30 @@ class Product(Base):
 
     category = relationship("Category", back_populates="products")
     order_items = relationship("OrderItem", back_populates="product")
+
+
+class ProductRelation(Base):
+    """محصول مرتبط (مکمل): روی کارت محصول دکمه «محصولات مرتبط» را می‌سازد. فقط اتصال دستی مالک."""
+
+    __tablename__ = "product_relations"
+
+    product_id: int = Column(ForeignKey("products.id", ondelete="CASCADE"), primary_key=True)
+    related_product_id: int = Column(ForeignKey("products.id", ondelete="CASCADE"), primary_key=True)
+    sort_order: int = Column(Integer, nullable=False, default=0, server_default="0")
+
+
+class ProductReview(Base):
+    """نظر خریدار برای نمایش عمومی؛ فقط با رضایت خریدار ثبت و فقط پس از تأیید مالک نمایش داده می‌شود."""
+
+    __tablename__ = "product_reviews"
+
+    id: int = Column(Integer, primary_key=True, autoincrement=True)
+    product_id: int = Column(ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id: int = Column(BigInteger, nullable=False, index=True)
+    comment: str | None = Column(Text, nullable=True)
+    status: str = Column(String(10), nullable=False, default="PENDING", server_default="PENDING", index=True)
+    is_anonymous: bool = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    created_at: int = Column(BigInteger, nullable=False)
 
 
 class ProductImage(Base):

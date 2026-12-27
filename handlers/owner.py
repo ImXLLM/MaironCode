@@ -19,6 +19,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery,
+    InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
 )
@@ -26,7 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from backup import run_backup_once
-from database import Category, OrderItem, Product, ProductImage, get_session
+from database import Category, OrderItem, Product, ProductImage, ProductRelation, get_session
 from handlers.card import format_card, product_fields
 from handlers.owner_ui import (  # noqa: F401 - بازصادرات برای سازگاری
     CANCEL,
@@ -644,7 +645,8 @@ def _manage_kb(pid: int) -> InlineKeyboardMarkup:
         [("👁 نمایش/پنهان", f"pm:{pid}:toggle"), ("💰 قیمت", f"pm:{pid}:price")],
         [("🏷 تخفیف", f"pm:{pid}:sale"), ("📝 توضیح", f"pm:{pid}:desc")],
         [("🔖 برچسب", f"pm:{pid}:tags"), ("🖼 عکس", f"pm:{pid}:image")],
-        [("📋 کپی", f"pm:{pid}:copy"), ("🗑 حذف", f"pm:{pid}:del")],
+        [("🔗 مکمل‌ها", f"pm:{pid}:related"), ("📋 کپی", f"pm:{pid}:copy")],
+        [("🗑 حذف", f"pm:{pid}:del")],
     ])
 
 
@@ -694,6 +696,11 @@ async def on_manage(cb: CallbackQuery, state: FSMContext) -> None:
         product = await s.get(Product, pid)
         if product is None:
             await msg.answer("این محصول دیگر وجود ندارد.")
+            return
+
+        if action == "related":
+            text, kb = await _related_view(pid)
+            await msg.answer(text, reply_markup=kb)
             return
 
         if action == "toggle":
@@ -834,3 +841,91 @@ async def cmd_backup(message: Message) -> None:
         await message.answer(f"⚠️ بک‌آپ ناموفق بود: {exc}")
         return
     await message.answer(f"✅ بک‌آپ فرستاده شد ({result['parts']} فایل).")
+
+
+# ---------- محصولات مرتبط (مکمل) در مدیریت محصول مالک ----------
+
+async def _related_view(pid: int) -> tuple[str, InlineKeyboardMarkup]:
+    async with get_session() as s:
+        product = await s.get(Product, pid)
+        stmt = (
+            select(Product)
+            .join(ProductRelation, ProductRelation.related_product_id == Product.id)
+            .where(ProductRelation.product_id == pid)
+            .order_by(ProductRelation.sort_order, Product.id)
+        )
+        rows = list((await s.execute(stmt)).scalars().all())
+        plan = [(p.id, p.name) for p in rows]
+        pname = product.name if product else "محصول"
+    lines = [f"🔗 مکمل‌های «{pname}»:\n"]
+    kb_rows = []
+    if not plan:
+        lines.append("هنوز مکملی وصل نشده است. روی کارت محصول دکمه «محصولات مرتبط» فقط با مکمل فعال دیده می‌شود.")
+    for rid, rname in plan:
+        lines.append(f"• {rname}")
+        kb_rows.append([InlineKeyboardButton(text=f"❌ حذف: {rname[:32]}", callback_data=f"relm:rm:{pid}:{rid}")])
+    kb_rows.append([InlineKeyboardButton(text="➕ افزودن مکمل", callback_data=f"relm:add:{pid}")])
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=kb_rows)
+
+
+async def _related_picker(pid: int) -> tuple[str, InlineKeyboardMarkup]:
+    async with get_session() as s:
+        related_ids = set((await s.execute(
+            select(ProductRelation.related_product_id)
+            .where(ProductRelation.product_id == pid))).scalars().all())
+        rows = list((await s.execute(
+            select(Product).where(
+                Product.id != pid, Product.product_type == "digital")
+            .order_by(Product.id).limit(40)))).scalars().all()
+        plan = [(p.id, p.name, p.id in related_ids) for p in rows]
+    lines = ["➕ یک محصول را برای وصل‌کردن به‌عنوان مکمل انتخاب کنید:"]
+    kb_rows = []
+    for rid, rname, already in plan[:20]:
+        if already:
+            continue
+        kb_rows.append([InlineKeyboardButton(text=f"➕ {rname[:36]}", callback_data=f"relm:addone:{pid}:{rid}")])
+    kb_rows.append([InlineKeyboardButton(text="⬅️ بازگشت", callback_data=f"relm:view:{pid}")])
+    return "\n".join(lines), InlineKeyboardMarkup(inline_keyboard=kb_rows)
+
+
+@router.callback_query(F.data.startswith("relm:"))
+async def on_related_admin(cb: CallbackQuery) -> None:
+    if not _is_owner(cb.from_user.id if cb.from_user else None):
+        await cb.answer("فقط برای مالک", show_alert=True)
+        return
+    parts = (cb.data or "").split(":")
+    if len(parts) < 3 or not parts[2].isdigit():
+        await cb.answer("درخواست نامعتبر است.", show_alert=True)
+        return
+    action, pid = parts[1], int(parts[2])
+    await cb.answer()
+    if action == "view":
+        text, kb = await _related_view(pid)
+    elif action == "add":
+        text, kb = await _related_picker(pid)
+    elif action in ("addone", "rm") and len(parts) == 4 and parts[3].isdigit():
+        rid = int(parts[3])
+        if rid == pid:
+            await cb.answer("محصول نمی‌تواند مکمل خودش باشد.", show_alert=True)
+            return
+        async with get_session() as s:
+            if action == "addone":
+                exists = (await s.execute(
+                    select(ProductRelation.product_id).where(
+                        ProductRelation.product_id == pid,
+                        ProductRelation.related_product_id == rid).limit(1))).first()
+                if exists is None:
+                    s.add(ProductRelation(product_id=pid, related_product_id=rid, sort_order=0))
+            else:
+                rel = await s.get(ProductRelation, (pid, rid))
+                if rel is not None:
+                    await s.delete(rel)
+            await s.commit()
+        text, kb = await _related_view(pid)
+    else:
+        await cb.answer("درخواست نامعتبر است.", show_alert=True)
+        return
+    try:
+        await cb.message.edit_text(text, reply_markup=kb)
+    except Exception:  # noqa: BLE001
+        await cb.message.answer(text, reply_markup=kb)

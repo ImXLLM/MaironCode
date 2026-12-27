@@ -10,7 +10,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message
 
 from database import record_analytics_event
-from handlers.buy import search_digital, send_digital_catalog
+from handlers.buy import search_digital, send_catalog_home
 from handlers.keyboards import (
     BTN_ADD,
     BTN_AI,
@@ -64,7 +64,7 @@ async def show_help(message: Message, state: FSMContext) -> None:
 @router.message(F.text == BTN_SHOP)
 async def show_shop(message: Message, state: FSMContext) -> None:
     await state.clear()
-    await send_digital_catalog(message)
+    await send_catalog_home(message)
 
 
 @router.message(F.text == BTN_SEARCH)

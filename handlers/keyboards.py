@@ -34,9 +34,11 @@ BTN_TREASURY = "🏦 موجودی خزانه"
 BTN_HEALTH = "🩺 وضعیت ربات پرداخت"
 BTN_DATABASE = "🗄 دیتابیس و فضا"
 BTN_METRICS = "📈 گزارش قیف فروش"
+BTN_CATEGORIES = "📁 مدیریت دسته‌ها"
+BTN_COUPONS = "🏷 کدهای تخفیف"
 
 # همه‌ی دکمه‌های مالک؛ خریدار هیچ‌کدام را نمی‌بیند
-OWNER_BUTTONS = (BTN_PANEL, BTN_ADD, BTN_PRODUCTS, BTN_SALES, BTN_BACKUP, BTN_TICKETS, BTN_LOOKUP, BTN_TREASURY, BTN_HEALTH, BTN_DATABASE, BTN_METRICS)
+OWNER_BUTTONS = (BTN_PANEL, BTN_ADD, BTN_PRODUCTS, BTN_SALES, BTN_BACKUP, BTN_TICKETS, BTN_LOOKUP, BTN_TREASURY, BTN_HEALTH, BTN_DATABASE, BTN_METRICS, BTN_CATEGORIES, BTN_COUPONS)
 
 
 class AiChat(StatesGroup):
@@ -58,6 +60,20 @@ class DbRestore(StatesGroup):
     """بازیابی دیتابیس از فایل ارسالی مالک (فقط روی دیتابیس خالی، با تأیید)."""
     confirming = State()
     waiting_file = State()
+
+
+class CatAdmin(StatesGroup):
+    """مالک در حال ویرایش دسته‌هاست (نام/آیکن/ساخت دسته تازه)."""
+    waiting_text = State()
+
+
+class CpnAdmin(StatesGroup):
+    """مالک در حال ساخت کد تخفیف تازه است (مراحل پشت سر هم در پنل)."""
+    waiting_code = State()
+    waiting_type = State()
+    waiting_value = State()
+    waiting_max_uses = State()
+    waiting_expiry_days = State()
 
 
 # رنگ دکمه‌ها (سبک تلگرام): آبی = مرور، سبز = کمک و هوش مصنوعی، قرمز = پشتیبانی.
@@ -90,6 +106,7 @@ def panel_keyboard() -> ReplyKeyboardMarkup:
         [_btn(BTN_SALES, STYLE_BROWSE), _btn(BTN_BACKUP)],
         [_btn(BTN_TREASURY, STYLE_BROWSE), _btn(BTN_HEALTH, STYLE_BROWSE)],
         [_btn(BTN_DATABASE, STYLE_BROWSE), _btn(BTN_METRICS, STYLE_BROWSE)],
+        [_btn(BTN_CATEGORIES, STYLE_BROWSE), _btn(BTN_COUPONS, STYLE_BROWSE)],
         [_btn(BTN_BACK, STYLE_SUPPORT)],
     ]
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)

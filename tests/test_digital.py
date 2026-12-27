@@ -685,6 +685,7 @@ async def test_setimage_updates_existing_product(db, monkeypatch):
 
 
 async def test_shop_sends_photo_when_available(db, monkeypatch):
+    """آپدیت بزرگ: /shop حالا مرورگر تک‌پیامی دسته‌هاست؛ عکس محصول در نمای prod: ظاهر می‌شود."""
     monkeypatch.setattr(buy_mod, "load_networks", lambda: {"bsc": BSC})
     async with database.async_session() as s:
         s.add(Product(name="با عکس", description="توضیح کامل", price=5, currency="USDT", stock=0,
@@ -693,14 +694,31 @@ async def test_shop_sends_photo_when_available(db, monkeypatch):
         s.add(Product(name="بی‌عکس", description="", price=7, currency="USDT", stock=0,
                       active=True, product_type="digital", price_usdt_micro=7_000_000))
         await s.commit()
+        pid = (await s.execute(select(Product.id).where(Product.name == "با عکس"))).scalar_one()
     m = _msg("/shop")
     m.answer_photo = AsyncMock()
     await buy_mod.cmd_shop(m)
-    m.answer_photo.assert_awaited_once()
-    assert m.answer_photo.await_args.kwargs["photo"] == "IMG-1"
-    caption = m.answer_photo.await_args.kwargs["caption"]
-    assert "توضیح کامل" in caption and "5" in caption and "/buy" not in caption
-    assert m.answer.await_count == 1  # محصول بی‌عکس به‌صورت متن
+    # خانه کاتالوگ یک پیام متنی با دکمه‌هاست، نه دامپ کارت‌ها
+    assert m.answer.await_count == 1
+    home_text = m.answer.await_args.args[0]
+    assert "کاتالوگ" in home_text
+    # انتخاب محصول از لیست: عکس و کپشن کارت کامل می‌آید
+    cb = MagicMock()
+    cb.data = f"prod:{pid}:all:0"
+    from types import SimpleNamespace
+
+    cb.from_user = SimpleNamespace(id=42)
+    cb.answer = AsyncMock()
+    cb.bot.edit_message_media = AsyncMock()
+    cb.bot.edit_message_reply_markup = AsyncMock()
+    cb.message.chat.id = 42
+    cb.message.message_id = 5
+    cb.message.answer_photo = AsyncMock()
+    await buy_mod.on_catalog_product(cb)
+    assert cb.bot.edit_message_media.await_count == 1
+    media = cb.bot.edit_message_media.await_args.kwargs["media"]
+    assert media.media == "IMG-1"
+    assert "توضیح کامل" in media.caption and "5" in media.caption and "/buy" not in media.caption
 
 
 async def test_mcp_exposes_image_and_fields(db):

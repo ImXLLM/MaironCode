@@ -11,8 +11,8 @@ from aiogram.types import (
 )
 from sqlalchemy import select
 
-from database import AnalyticsEvent, Product, get_session
-from handlers.keyboards import BTN_PURCHASES
+from database import AnalyticsEvent, Product, ProductReview, get_session
+from handlers.keyboards import BTN_PURCHASES, owner_id
 from payments.models import Invoice
 from payments.usdt import format_micro
 from payments.worker import _send_product
@@ -220,10 +220,48 @@ async def on_testimonial_consent(cb: CallbackQuery) -> None:
     if found is None:
         await cb.answer("این خرید پیدا نشد.", show_alert=True)
         return
-    inv, _product = found
+    inv, product = found
+    review_id: int | None = None
+    review_comment = ""
     async with get_session() as s:
         s.add(AnalyticsEvent(user_id=cb.from_user.id, event_name="testimonial_consent",
                              product_id=inv.product_id, invoice_id=inv_id,
                              detail="yes" if parts[0] == "tmok" else "no", created_at=now_ts()))
+        if parts[0] == "tmok" and inv.product_id:
+            # متن نظر از رویداد testimonial همین خرید خوانده می‌شود؛ نظر در انتظار تأیید مالک می‌ماند.
+            latest = (await s.execute(
+                select(AnalyticsEvent).where(
+                    AnalyticsEvent.user_id == cb.from_user.id,
+                    AnalyticsEvent.invoice_id == inv_id,
+                    AnalyticsEvent.event_name == "testimonial")
+                .order_by(AnalyticsEvent.id.desc()).limit(1))).scalars().first()
+            exists = (await s.execute(
+                select(ProductReview.id).where(
+                    ProductReview.product_id == inv.product_id,
+                    ProductReview.user_id == cb.from_user.id).limit(1))).first()
+            if latest is not None and exists is None:
+                review_comment = (latest.detail or "")[:1000]
+                review = ProductReview(
+                    product_id=inv.product_id, user_id=cb.from_user.id,
+                    comment=review_comment or None,
+                    status="PENDING", is_anonymous=True, created_at=now_ts())
+                s.add(review)
+                await s.flush()
+                review_id = review.id
         await s.commit()
+    if review_id is not None:
+        oid = owner_id()
+        if oid is not None:
+            try:
+                await cb.bot.send_message(
+                    oid,
+                    f"💬 نظر تازه خریدار برای «{product.name if product else inv.product_id}»:\n\n"
+                    f"«{review_comment}»\n\n"
+                    "منتشر شود؟",
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                        InlineKeyboardButton(text="✅ تأیید انتشار", callback_data=f"revmod:a:{review_id}"),
+                        InlineKeyboardButton(text="❌ رد نظر", callback_data=f"revmod:r:{review_id}"),
+                    ]]))
+            except Exception:  # noqa: BLE001 - خبر مالک فرعی است؛ نظر در دیتابیس امن است
+                pass
     await cb.answer("ثبت شد؛ ممنون از همراهی‌تان 🌿", show_alert=True)

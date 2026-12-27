@@ -657,3 +657,253 @@ def test_ai_frustrated_handoff_keywords():
     assert not chat_mod._looks_frustrated("قیمت این محصول چند است؟")
     assert chat_mod._handoff_allowed(999001) is True
     assert chat_mod._handoff_allowed(999001) is False
+
+
+# ---------- آپدیت بزرگ: کاتالوگ، دسته‌ها، مکمل، نظر، کوپن ----------
+
+async def _make_category(db, name: str = "ابزارها", *, sort_order: int = 0, is_active: bool = True):
+    from database import Category
+
+    async with db() as s:
+        cat = Category(name=name, icon="🛠", sort_order=sort_order, is_active=is_active)
+        s.add(cat)
+        await s.commit()
+        await s.refresh(cat)
+        return cat
+
+
+async def test_catalog_browser_pages_and_product(db, tmp_path):
+    cat = await _make_category(db)
+    prod = await _add_product(db, tmp_path)
+    plain = await _add_product(db, tmp_path, name="محصول بدون دسته")
+    async with db() as s:
+        row = await s.get(Product, prod.id)
+        row.category_id = cat.id
+        await s.commit()
+    cats, has_none, _hot = await buy_mod._catalog_categories()
+    assert [c.id for c, _n in cats] == [cat.id] and cats[0][1] == 1 and has_none is True
+    rows, page, pages, total = await buy_mod._catalog_products(str(cat.id), 0)
+    assert total == 1 and [r.id for r in rows] == [prod.id]
+    rows_all, page_all, _pages_all, total_all = await buy_mod._catalog_products("all", 99)
+    assert total_all == 2 and page_all == 0 and len(rows_all) == 2  # clamp صفحه بیرون بازه
+
+    cb = _cb(f"cat:{cat.id}:0")
+    cb.bot.edit_message_text = AsyncMock()
+    cb.bot.edit_message_media = AsyncMock()
+    await buy_mod.on_catalog_page(cb)
+    assert cb.bot.edit_message_text.await_count == 1
+    kb = cb.bot.edit_message_text.await_args.kwargs["reply_markup"]
+    callbacks = [b.callback_data for r in kb.inline_keyboard for b in r]
+    assert f"prod:{prod.id}:{cat.id}:0" in callbacks
+
+    cb2 = _cb(f"prod:{prod.id}:all:0")
+    cb2.bot.edit_message_text = AsyncMock()
+    cb2.bot.edit_message_media = AsyncMock()
+    await buy_mod.on_catalog_product(cb2)
+    assert cb2.bot.edit_message_text.await_count == 1
+    kb2 = cb2.bot.edit_message_text.await_args.kwargs["reply_markup"]
+    callbacks2 = [b.callback_data for r in kb2.inline_keyboard for b in r]
+    assert f"buy:{prod.id}" in callbacks2 and "cat:all:0" in callbacks2
+
+
+async def test_category_admin_move_toggle_and_inactive_hidden(db, tmp_path):
+    cat_a = await _make_category(db, "الف", sort_order=10)
+    cat_b = await _make_category(db, "ب", sort_order=20)
+    await panel._cat_move(cat_b.id, -1)
+    rows = await panel._cat_admin_rows()
+    assert [r[0] for r in rows] == [cat_b.id, cat_a.id]
+    cb = _cb(f"catm:toggle:{cat_a.id}", user_id=OWNER)
+    cb.message.edit_text = AsyncMock()
+    await panel.on_cat_admin(cb, _state())
+    async with db() as s:
+        assert (await s.get(type(cat_a), cat_a.id)).is_active is False
+    cats, _hn, _hot = await buy_mod._catalog_categories()
+    assert all(c.id != cat_a.id for c, _n in cats)
+    stranger = _cb(f"catm:toggle:{cat_b.id}", user_id=42)
+    stranger.message.edit_text = AsyncMock()
+    await panel.on_cat_admin(stranger, _state())
+    async with db() as s:
+        assert (await s.get(type(cat_b), cat_b.id)).is_active is True
+
+
+async def test_per_product_metrics_in_report(db, tmp_path):
+    prod = await _add_product(db, tmp_path)
+    now = 2_000_000_000
+    async with db() as s:
+        for _ in range(2):
+            s.add(AnalyticsEvent(user_id=42, event_name="product_view", product_id=prod.id,
+                                 created_at=now - 100))
+        s.add(Invoice(user_id=42, product_id=prod.id, network="bsc", token="USDT",
+                      deposit_address=DEPOSIT, expected_micro=5_000_000, status="PAID",
+                      created_at=now - 90, expires_at=now + 1000, paid_at=now - 80,
+                      delivered_at=now - 70))
+        await s.commit()
+
+    async def no_storage():
+        return None
+
+    import handlers.panel as panel_mod
+    orig = panel_mod._safe_storage_report
+    panel_mod._safe_storage_report = no_storage
+    try:
+        text = await panel.build_metrics_report(now=now)
+    finally:
+        panel_mod._safe_storage_report = orig
+    assert "عملکرد محصولات" in text and "ابزار تست" in text and "✅ 1" in text
+
+
+async def test_related_products_admin_and_buyer_view(db, tmp_path):
+    from handlers import owner as owner_mod
+
+    prod = await _add_product(db, tmp_path, name="محصول اصلی")
+    rel = await _add_product(db, tmp_path, name="محصول مکمل")
+    text, _kb = await owner_mod._related_view(prod.id)
+    assert "هنوز مکملی وصل نشده" in text
+    cb = _cb(f"relm:addone:{prod.id}:{rel.id}", user_id=OWNER)
+    cb.message.edit_text = AsyncMock()
+    await owner_mod.on_related_admin(cb)
+    text2, _kb2 = await owner_mod._related_view(prod.id)
+    assert "محصول مکمل" in text2
+    buyer_cb = _cb(f"rel:{prod.id}")
+    await buy_mod.on_related_products(buyer_cb)
+    assert buyer_cb.message.answer.await_count >= 2  # سرخط + کارت مکمل
+    cb_rm = _cb(f"relm:rm:{prod.id}:{rel.id}", user_id=OWNER)
+    cb_rm.message.edit_text = AsyncMock()
+    await owner_mod.on_related_admin(cb_rm)
+    text3, _kb3 = await owner_mod._related_view(prod.id)
+    assert "هنوز مکملی وصل نشده" in text3
+
+
+async def test_review_moderation_lifecycle(db, tmp_path):
+    from database import ProductReview
+
+    prod = await _add_product(db, tmp_path)
+    inv = await _paid_invoice(db, delivered_at=1000)
+    async with db() as s:
+        row = await s.get(Invoice, inv.id)
+        row.product_id = prod.id
+        row.user_id = 42
+        s.add(AnalyticsEvent(user_id=42, event_name="testimonial", product_id=prod.id,
+                             invoice_id=inv.id, detail="عالی بود، ممنون", created_at=1100))
+        await s.commit()
+    cb = _cb(f"tmok:{inv.id}")
+    cb.bot.send_message = AsyncMock()
+    await purchases.on_testimonial_consent(cb)
+    assert cb.bot.send_message.await_count == 1  # خبر مالک
+    async with db() as s:
+        review = (await s.execute(select(ProductReview)
+                                  .where(ProductReview.product_id == prod.id))).scalars().one()
+    assert review.status == "PENDING" and review.comment == "عالی بود، ممنون"
+    # قبل از تأیید مالک نمایش داده نمی‌شود
+    rev_cb = _cb(f"rev:{prod.id}")
+    await buy_mod.on_product_reviews(rev_cb)
+    assert rev_cb.message.answer.await_count == 0
+    # تأیید مالک
+    mod_cb = _cb(f"revmod:a:{review.id}", user_id=OWNER)
+    mod_cb.message.edit_text = AsyncMock()
+    await panel.on_review_moderation(mod_cb)
+    async with db() as s:
+        assert (await s.get(ProductReview, review.id)).status == "APPROVED"
+    rev_cb2 = _cb(f"rev:{prod.id}")
+    await buy_mod.on_product_reviews(rev_cb2)
+    assert "عالی بود" in rev_cb2.message.answer.await_args.args[0]
+
+
+async def _make_coupon(db, code: str, dtype: str, value: int, *, max_uses=None):
+    from payments.models import Coupon
+
+    async with db() as s:
+        coupon = Coupon(code=code, discount_type=dtype, discount_value=value,
+                        max_uses=max_uses, used_count=0, expires_at=None,
+                        is_active=True, created_at=1000)
+        s.add(coupon)
+        await s.commit()
+        await s.refresh(coupon)
+        return coupon
+
+
+async def test_coupon_floor_once_and_redemption_on_paid(db):
+    from payments.models import CouponRedemption
+
+    coupon = await _make_coupon(db, "SAVE20", "PERCENT", 20)
+    ok = await service.validate_coupon("save20", 42, 5_000_000, now=2000)
+    assert ok.id == coupon.id
+    assert service.coupon_discount_micro(5_000_000, coupon) == 1_000_000
+    # کف قیمت: ۹۰٪ تخفیف روی ۴ تتر می‌شود ۰٫۴ تتر < ۰٫۵ → رد
+    big = await _make_coupon(db, "BIG90", "PERCENT", 90)
+    with __import__("pytest").raises(Exception, match="حد نصاب"):
+        await service.validate_coupon("BIG90", 42, 4_000_000, now=2000)
+
+    inv = await service.create_invoice(
+        user_id=42, base_micro=5_000_000 - 1_000_000, net=BSC, token=USDT18,
+        now=1000, rand=lambda: 0, coupon_id=coupon.id, discount_micro=1_000_000)
+    async with db() as s:
+        n = (await s.execute(select(func.count()).select_from(CouponRedemption))).scalar_one()
+    assert n == 0  # روی PENDING مصرف ثبت نمی‌شود
+    rpc = FakeRpc(tip=101)
+    rpc.receipts[TX] = {"status": "0x1", "blockNumber": hex(99), "logs": [_log(inv.expected_micro)]}
+    out = await service.verify_tx_hash(42, inv.id, TX, NETS, rpc_factory=lambda u: rpc, now=1000)
+    assert out.state == "detected"
+    report = await service.settle_tick(BSC, rpc, now=1200)
+    assert report["paid"] == [inv.id]
+    async with db() as s:
+        redemptions = list((await s.execute(select(CouponRedemption))).scalars().all())
+        cpn = await s.get(type(coupon), coupon.id)
+    assert len(redemptions) == 1 and cpn.used_count == 1
+    # هر کاربر برای هر کوپن فقط یک خرید PAID
+    with __import__("pytest").raises(Exception, match="قبلاً از این کد"):
+        await service.validate_coupon("SAVE20", 42, 5_000_000, now=2000)
+
+
+async def test_coupon_max_uses_counts_open_invoices(db):
+    coupon = await _make_coupon(db, "ONLY1", "PERCENT", 10, max_uses=1)
+    await service.create_invoice(user_id=43, base_micro=4_500_000, net=BSC, token=USDT18,
+                                 now=1000, rand=lambda: 0, coupon_id=coupon.id,
+                                 discount_micro=500_000)
+    with __import__("pytest").raises(Exception, match="ظرفیت"):
+        await service.validate_coupon("ONLY1", 44, 5_000_000, now=2000)
+
+
+def test_invoice_text_coupon_lines():
+    from types import SimpleNamespace as NS
+
+    coupon = NS(code="SAVE20", discount_type="PERCENT", discount_value=20)
+    inv = NS(expected_micro=3_990_000, tracking_code="PGTEST1234",
+             expires_at=4_000_000_000, discount_micro=1_000_000)
+    product = NS(name="ابزار تست")
+    text = buy_mod._invoice_text(product, inv, BSC, USDT18, coupon=coupon, base_micro=5_000_000)
+    assert "SAVE20" in text and "20٪" in text
+    assert "5.000000" in text and "1.000000" in text
+
+
+async def _fake_message(text: str, user_id: int = OWNER):
+    msg = MagicMock()
+    msg.text = text
+    msg.from_user = SimpleNamespace(id=user_id)
+    msg.answer = AsyncMock()
+    return msg
+
+
+async def test_coupon_admin_wizard(db):
+    from payments.models import Coupon
+
+    state = _state()
+    cb = _cb("cpn:new", user_id=OWNER)
+    await panel.on_coupon_admin(cb, state)
+    assert await state.get_state() == panel.CpnAdmin.waiting_code.state
+    await panel.on_cpn_code(await _fake_message("spring20"), state)
+    assert await state.get_state() == panel.CpnAdmin.waiting_type.state
+    cb_type = _cb("cpn:type:P", user_id=OWNER)
+    cb_type.message.answer = AsyncMock()
+    await panel.on_coupon_admin(cb_type, state)
+    assert await state.get_state() == panel.CpnAdmin.waiting_value.state
+    await panel.on_cpn_value(await _fake_message("20"), state)
+    await panel.on_cpn_max(await _fake_message("0"), state)
+    await panel.on_cpn_expiry(await _fake_message("0"), state)
+    cb_confirm = _cb("cpn:confirm", user_id=OWNER)
+    cb_confirm.message.answer = AsyncMock()
+    await panel.on_coupon_admin(cb_confirm, state)
+    async with db() as s:
+        coupon = (await s.execute(select(Coupon).where(Coupon.code == "SPRING20"))).scalars().one()
+    assert coupon.discount_type == "PERCENT" and coupon.discount_value == 20
+    assert coupon.max_uses is None and coupon.expires_at is None and coupon.is_active is True

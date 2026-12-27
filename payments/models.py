@@ -1,5 +1,5 @@
 """جدول‌های پرداخت USDT. همان Base دیتابیس فروشگاه را استفاده می‌کنند."""
-from sqlalchemy import BigInteger, Column, Index, Integer, PrimaryKeyConstraint, String, Text, text
+from sqlalchemy import BigInteger, Boolean, Column, Index, Integer, PrimaryKeyConstraint, String, Text, text
 
 from database import Base
 
@@ -26,6 +26,9 @@ class Invoice(Base):
     # پیام «در انتظار تأیید» (پیام خودِ بات در چت خریدار) که بعد از ثبت هش ذخیره می‌شود؛
     # ورکر همان را زنده با شمارش تأییدها ویرایش می‌کند و در PAID پاکش می‌کند. NULL = بدون پیام وضعیت.
     status_message_id = Column(BigInteger, nullable=True)
+    # کوپن اعمال‌شده روی این فاکتور (NULL = بدون کوپن). discount_micro = اسنپ‌شات مبلغ تخفیف (قبل از جیتر).
+    coupon_id = Column(Integer, nullable=True, index=True)
+    discount_micro = Column(BigInteger, nullable=True)
     reorg_strikes = Column(Integer, nullable=False, default=0, server_default="0")  # بررسی‌های پیاپی بی‌نتیجه
     tracking_code = Column(String(16), nullable=True, unique=True)  # کد پیگیری که خریدار در گزارش مشکل می‌فرستد
     created_at = Column(BigInteger, nullable=False)
@@ -119,3 +122,31 @@ class InvoiceEvent(Base):
     at = Column(BigInteger, nullable=False)
     kind = Column(String(24), nullable=False)
     detail = Column(Text, nullable=False, default="")
+
+
+class Coupon(Base):
+    """کد تخفیف دستی مالک. نوع PERCENT: discount_value درصد صحیح (۱..۹۰)؛ نوع FIXED: میکرو-USDT."""
+
+    __tablename__ = "coupons"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    code = Column(String(30), nullable=False, unique=True, index=True)
+    discount_type = Column(String(10), nullable=False)  # PERCENT / FIXED
+    discount_value = Column(BigInteger, nullable=False)
+    max_uses = Column(Integer, nullable=True)  # NULL = نامحدود
+    used_count = Column(Integer, nullable=False, default=0, server_default="0")
+    expires_at = Column(BigInteger, nullable=True)  # یونیکس؛ NULL = بدون انقضا
+    is_active = Column(Boolean, nullable=False, default=True, server_default=text("true"))
+    created_at = Column(BigInteger, nullable=False)
+
+
+class CouponRedemption(Base):
+    """مصرف قطعی کوپن؛ فقط وقتی فاکتور PAID می‌شود ساخته می‌شود (PENDING سهمیه را نمی‌سوزاند)."""
+
+    __tablename__ = "coupon_redemptions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    coupon_id = Column(Integer, nullable=False, index=True)
+    user_id = Column(BigInteger, nullable=False, index=True)
+    invoice_id = Column(Integer, nullable=False, unique=True)
+    created_at = Column(BigInteger, nullable=False)
