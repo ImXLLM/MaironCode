@@ -27,6 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from backup import run_backup_once
+from broadcasting import audience_user_ids, create_campaign
 from database import Category, OrderItem, Product, ProductImage, ProductRelation, get_session
 from handlers.card import format_card, product_fields
 from handlers.owner_ui import (  # noqa: F401 - بازصادرات برای سازگاری
@@ -646,6 +647,7 @@ def _manage_kb(pid: int) -> InlineKeyboardMarkup:
         [("🏷 تخفیف", f"pm:{pid}:sale"), ("📝 توضیح", f"pm:{pid}:desc")],
         [("🔖 برچسب", f"pm:{pid}:tags"), ("🖼 عکس", f"pm:{pid}:image")],
         [("🔗 مکمل‌ها", f"pm:{pid}:related"), ("📋 کپی", f"pm:{pid}:copy")],
+        [("🆕 اطلاع آپدیت نسخه", f"pm:{pid}:vupdate")],
         [("🗑 حذف", f"pm:{pid}:del")],
     ])
 
@@ -701,6 +703,21 @@ async def on_manage(cb: CallbackQuery, state: FSMContext) -> None:
         if action == "related":
             text, kb = await _related_view(pid)
             await msg.answer(text, reply_markup=kb)
+            return
+
+        if action == "vupdate":
+            recipients = await audience_user_ids("buyers", product_id=pid)
+            ver = f" (نسخه {product.version})" if product.version else ""
+            kb = InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text=f"✅ ارسال برای {len(recipients)} خریدار گذشته",
+                                      callback_data=f"vu:confirm:{pid}")],
+                [InlineKeyboardButton(text="❌ لغو", callback_data=f"vu:cancel:{pid}")],
+            ])
+            await msg.answer(
+                f"🆕 اطلاع‌رسانی آپدیت نسخه{ver} محصول «{product.name}»\n\n"
+                f"خریداران گذشته: {len(recipients)} نفر\n"
+                "پیام می‌گوید از «📥 خریدهای من» فایل تازه را رایگان دوباره دانلود کنند.\n"
+                "ارسال کنم؟", reply_markup=kb)
             return
 
         if action == "toggle":
@@ -929,3 +946,41 @@ async def on_related_admin(cb: CallbackQuery) -> None:
         await cb.message.edit_text(text, reply_markup=kb)
     except Exception:  # noqa: BLE001
         await cb.message.answer(text, reply_markup=kb)
+
+
+# ---------- اطلاع‌رسانی آپدیت نسخه به خریداران گذشته (فاز C) ----------
+
+@router.callback_query(F.data.startswith("vu:"))
+async def on_version_update(cb: CallbackQuery) -> None:
+    if not _is_owner(cb.from_user.id if cb.from_user else None):
+        await cb.answer("فقط برای مالک", show_alert=True)
+        return
+    parts = (cb.data or "").split(":")
+    if len(parts) != 3 or parts[1] not in ("confirm", "cancel") or not parts[2].isdigit():
+        await cb.answer("درخواست نامعتبر است.", show_alert=True)
+        return
+    action, pid = parts[1], int(parts[2])
+    await cb.answer()
+    if action == "cancel":
+        try:
+            await cb.message.edit_text("اطلاع‌رسانی آپدیت لغو شد.")
+        except Exception:  # noqa: BLE001
+            await cb.message.answer("اطلاع‌رسانی آپدیت لغو شد.")
+        return
+    async with get_session() as s:
+        product = await s.get(Product, pid)
+        pname = product.name if product else None
+        ver = (product.version or "") if product else ""
+    if product is None:
+        await cb.answer("این محصول دیگر وجود ندارد.", show_alert=True)
+        return
+    ver_part = f" (نسخه {ver})" if ver else ""
+    text = (f"🆕 نسخه تازه‌ی «{pname}»{ver_part} منتشر شد.\n\n"
+            "برای دانلود دوباره‌ی رایگان فایل تازه، از منوی «📥 خریدهای من» همین محصول را انتخاب کنید.")
+    camp = await create_campaign(text, "buyers", created_by=int(cb.from_user.id or 0),
+                                 kind="version_update", product_id=pid)
+    msg = f"✅ در صف ارسال گذاشته شد؛ {camp.total_count} خریدار گذشته این آپدیت را دریافت می‌کنند."
+    try:
+        await cb.message.edit_text(msg)
+    except Exception:  # noqa: BLE001
+        await cb.message.answer(msg)

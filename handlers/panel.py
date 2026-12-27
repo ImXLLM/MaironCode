@@ -20,10 +20,13 @@ from aiogram.types import (
 )
 from sqlalchemy import delete, func, select, update
 
-from database import AiUsage, AnalyticsEvent, Category, Product, ProductReview, SupportTicket, get_session
+from broadcasting import audience_user_ids, create_campaign, opt_out_user
+from database import (AiUsage, AnalyticsEvent, BroadcastCampaign, Category, Product,
+                      ProductReview, SupportTicket, get_session)
 from handlers import support
 from handlers.keyboards import (
     BTN_CATEGORIES,
+    BTN_BROADCAST,
     BTN_COUPONS,
     BTN_DATABASE,
     BTN_HEALTH,
@@ -32,6 +35,7 @@ from handlers.keyboards import (
     BTN_PANEL,
     BTN_TICKETS,
     BTN_TREASURY,
+    BcastAdmin,
     CatAdmin,
     CpnAdmin,
     DbRestore,
@@ -1277,3 +1281,137 @@ async def on_review_moderation(cb: CallbackQuery) -> None:
             else "❌ نظر رد شد و نمایش داده نمی‌شود.")
     except Exception:  # noqa: BLE001
         pass
+
+
+# ---------- پیام همگانی مالک (فاز C) ----------
+
+async def _broadcast_view() -> tuple[str, InlineKeyboardMarkup]:
+    async with get_session() as s:
+        stmt = (select(BroadcastCampaign)
+                .order_by(BroadcastCampaign.id.desc()).limit(5))
+        rows = list((await s.execute(stmt)).scalars().all())
+        plan = [(c.id, c.kind, c.status, int(c.total_count or 0), int(c.sent_count or 0),
+                 int(c.blocked_count or 0), int(c.failed_count or 0)) for c in rows]
+    labels = {"QUEUED": "در صف ⏳", "RUNNING": "در حال ارسال 📤", "DONE": "تمام شد ✅"}
+    kinds = {"broadcast": "همگانی", "version_update": "اطلاع آپدیت نسخه"}
+    lines = ["📣 پیام‌های همگانی تازه:\n"]
+    if not plan:
+        lines.append("هنوز پیامی ارسال نشده است.")
+    for cid, kind, status, total, sent, blocked, failed in plan:
+        lines.append(f"• #{cid} {kinds.get(kind, kind)} — {labels.get(status, status)} "
+                     f"— موفق {sent} از {total} (بلاک {blocked}، ناموفق {failed})")
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="➕ پیام تازه", callback_data="bc:new")],
+        [InlineKeyboardButton(text="⬅️ بازگشت به پنل", callback_data="panel:home")],
+    ])
+    return "\n".join(lines), kb
+
+
+@router.message(F.text == BTN_BROADCAST)
+async def cmd_broadcast(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    if not is_owner(message.from_user.id):
+        await message.answer(DENIED, reply_markup=main_menu_keyboard(message.from_user.id))
+        return
+    text, kb = await _broadcast_view()
+    await message.answer(text, reply_markup=kb)
+
+
+@router.callback_query(F.data.startswith("bc:"))
+async def on_broadcast_admin(cb: CallbackQuery, state: FSMContext) -> None:
+    if not is_owner(cb.from_user.id):
+        await cb.answer(DENIED, show_alert=True)
+        return
+    parts = (cb.data or "").split(":")
+    action = parts[1] if len(parts) > 1 else ""
+    await cb.answer()
+    if action == "list":
+        text, kb = await _broadcast_view()
+        try:
+            await cb.message.edit_text(text, reply_markup=kb)
+        except Exception:  # noqa: BLE001
+            await cb.message.answer(text, reply_markup=kb)
+        return
+    if action == "new":
+        await state.set_state(BcastAdmin.waiting_text)
+        await state.update_data(bc_text=None, bc_audience=None)
+        await cb.message.answer("متن پیام همگانی را بنویسید (حداکثر ۴۰۰۰ نویسه؛ برای لغو /cancel):")
+        return
+    if action == "aud" and len(parts) == 3 and parts[2] in ("buyers", "all"):
+        if await state.get_state() != BcastAdmin.waiting_confirm.state:
+            await cb.answer("مرحله درست نیست؛ از «پیام تازه» شروع کنید.", show_alert=True)
+            return
+        data = await state.get_data()
+        text_body = data.get("bc_text") or ""
+        audience = parts[2]
+        count = len(await audience_user_ids(audience))
+        await state.update_data(bc_audience=audience)
+        aud_label = "خریداران (خرید موفق)" if audience == "buyers" else "همه مشتریان ثبت‌شده"
+        confirm_kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="✅ ارسال در صف", callback_data="bc:confirm")],
+            [InlineKeyboardButton(text="❌ لغو", callback_data="bc:cancel")],
+        ])
+        preview = (f"📣 پیش‌نمایش:\n\n{text_body[:1000]}\n\n"
+                   f"👥 مخاطب: {aud_label} — {count} نفر (بدون opt-outها)\n"
+                   "ارسال با سقف حدود ۱۵ پیام در ثانیه انجام می‌شود.")
+        try:
+            await cb.message.edit_text(preview, reply_markup=confirm_kb)
+        except Exception:  # noqa: BLE001
+            await cb.message.answer(preview, reply_markup=confirm_kb)
+        return
+    if action == "confirm":
+        if await state.get_state() != BcastAdmin.waiting_confirm.state:
+            await cb.answer("مرحله درست نیست؛ از «پیام تازه» شروع کنید.", show_alert=True)
+            return
+        data = await state.get_data()
+        text_body = (data.get("bc_text") or "").strip()
+        audience = data.get("bc_audience")
+        if not text_body or audience not in ("buyers", "all"):
+            await cb.answer("متن یا مخاطب کامل نیست؛ از اول شروع کنید.", show_alert=True)
+            return
+        camp = await create_campaign(text_body, audience,
+                                     created_by=int(cb.from_user.id or 0))
+        await state.clear()
+        _text, kb = await _broadcast_view()
+        msg = (f"✅ در صف ارسال گذاشته شد: {camp.total_count} گیرنده "
+               "(با سقف حدود ۱۵ پیام در ثانیه؛ پایانش را خبرتان می‌کنم).")
+        try:
+            await cb.message.edit_text(msg, reply_markup=kb)
+        except Exception:  # noqa: BLE001
+            await cb.message.answer(msg, reply_markup=kb)
+        return
+    if action == "cancel":
+        await state.clear()
+        await cb.message.answer("ساخته نشد؛ پیام همگانی لغو شد.")
+        return
+    await cb.answer("درخواست نامعتبر است.", show_alert=True)
+
+
+@router.message(BcastAdmin.waiting_text)
+async def on_bc_text(message: Message, state: FSMContext) -> None:
+    if not is_owner(message.from_user.id if message.from_user else None):
+        return
+    text = (message.text or "").strip()
+    if not text:
+        await message.answer("متن خالی است؛ یک متن بنویسید یا /cancel.")
+        return
+    if len(text) > 4000:
+        await message.answer("متن از ۴۰۰۰ نویسه بیشتر است؛ کوتاه‌ترش کنید.")
+        return
+    await state.update_data(bc_text=text)
+    await state.set_state(BcastAdmin.waiting_confirm)
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="👥 خریداران (خرید موفق)", callback_data="bc:aud:buyers")],
+        [InlineKeyboardButton(text="🌐 همه مشتریان ثبت‌شده", callback_data="bc:aud:all")],
+        [InlineKeyboardButton(text="❌ لغو", callback_data="bc:cancel")],
+    ])
+    await message.answer("مخاطب پیام را انتخاب کنید:", reply_markup=kb)
+
+
+@router.callback_query(F.data == "bcopt:1")
+async def on_broadcast_optout(cb: CallbackQuery) -> None:
+    """دکمه‌ی «عدم دریافت» زیر پیام همگانی؛ برای هر کاربری فعال است (حفاظ مالک ندارد)."""
+    if cb.from_user is not None:
+        await opt_out_user(int(cb.from_user.id))
+    await cb.answer("از پیام‌های تبلیغاتی کنار گذاشته شدید؛ خرید و پشتیبانی همچنان فعال است.",
+                    show_alert=True)

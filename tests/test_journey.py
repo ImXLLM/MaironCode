@@ -907,3 +907,157 @@ async def test_coupon_admin_wizard(db):
         coupon = (await s.execute(select(Coupon).where(Coupon.code == "SPRING20"))).scalars().one()
     assert coupon.discount_type == "PERCENT" and coupon.discount_value == 20
     assert coupon.max_uses is None and coupon.expires_at is None and coupon.is_active is True
+
+
+# ---------- فاز C: پیام همگانی و اطلاع آپدیت نسخه ----------
+
+def _forbidden_error():
+    from aiogram.exceptions import TelegramForbiddenError
+    from aiogram.methods import SendMessage
+
+    return TelegramForbiddenError(
+        method=SendMessage(chat_id=1, text="x"), message="bot was blocked by the user")
+
+
+class _FakeBot:
+    def __init__(self, forbidden=(), retry_once=()):
+        self.calls: list = []
+        self.forbidden = set(forbidden)
+        self.retry_once = set(retry_once)
+        self._retried: set = set()
+
+    async def send_message(self, chat_id, text, **kwargs):
+        if chat_id in self.retry_once and chat_id not in self._retried:
+            self._retried.add(chat_id)
+            exc = Exception("Too Many Requests: retry after 0")
+            exc.retry_after = 0
+            raise exc
+        if chat_id in self.forbidden:
+            raise _forbidden_error()
+        self.calls.append((chat_id, text, kwargs))
+        return MagicMock()
+
+
+async def test_broadcast_buyers_audience_and_processing(db):
+    from broadcasting import create_campaign, opt_out_user, process_campaigns
+    from database import BroadcastCampaign, BroadcastDelivery
+
+    await _paid_invoice(db, user_id=42, delivered_at=1000)
+    await _paid_invoice(db, user_id=43, delivered_at=1100)
+    await _paid_invoice(db, user_id=44, delivered_at=1200, status="PENDING")  # خرید نکرده → بیرون
+    await _paid_invoice(db, user_id=45, delivered_at=1300)
+    await opt_out_user(45, now=2000)  # opt-out → از اسنپ‌شات کنار
+    camp = await create_campaign("سلام به خریداران", "buyers", created_by=OWNER, now=2000)
+    assert camp.total_count == 2
+    bot = _FakeBot()
+    summary = await process_campaigns(bot, now=2100, interval=0)
+    assert summary["sent"] == 2 and summary["campaigns"] == 1
+    recipients = sorted(c for c, _t, _k in bot.calls if c != OWNER)
+    assert recipients == [42, 43]
+    assert any(c == OWNER and "تمام شد" in t for c, t, _k in bot.calls)  # خبر پایان به مالک
+    kb = [k for c, _t, k in bot.calls if c == 42][0]["reply_markup"]
+    assert kb.inline_keyboard[0][0].callback_data == "bcopt:1"  # دکمه عدم دریافت پای هر پیام
+    async with db() as s:
+        row = await s.get(BroadcastCampaign, camp.id)
+        dels = list((await s.execute(select(BroadcastDelivery))).scalars().all())
+    assert row.status == "DONE" and row.sent_count == 2
+    assert {d.status for d in dels} == {"SENT"}
+
+
+async def test_broadcast_forbidden_and_retry_after(db):
+    from broadcasting import create_campaign, process_campaigns
+    from database import BroadcastDelivery, MarketingOptOut
+
+    await _paid_invoice(db, user_id=42, delivered_at=1000)
+    await _paid_invoice(db, user_id=43, delivered_at=1100)
+    await _paid_invoice(db, user_id=44, delivered_at=1200)
+    await create_campaign("پیام", "buyers", created_by=OWNER, now=2000)
+    bot = _FakeBot(forbidden={43}, retry_once={44})
+    summary = await process_campaigns(bot, now=2100, interval=0, notify_owner=False)
+    assert summary["sent"] == 2 and summary["blocked"] == 1
+    async with db() as s:
+        dels = {d.user_id: d for d in (await s.execute(select(BroadcastDelivery))).scalars().all()}
+        opt = await s.get(MarketingOptOut, 43)
+    assert dels[43].status == "BLOCKED" and opt is not None  # بلاک → opt-out دائمی
+    assert dels[44].status == "SENT"  # RetryAfter → تلاش دوباره موفق
+    assert sorted(c for c, _t, _k in bot.calls) == [42, 44]
+
+
+async def test_broadcast_optout_callback_and_skip(db):
+    from broadcasting import audience_user_ids, create_campaign, process_campaigns
+    from database import BroadcastDelivery
+
+    await _paid_invoice(db, user_id=42, delivered_at=1000)
+    await _paid_invoice(db, user_id=43, delivered_at=1100)
+    await create_campaign("پیام", "buyers", created_by=OWNER, now=2000)
+    cb = _cb("bcopt:1", user_id=42)
+    await panel.on_broadcast_optout(cb)
+    assert await audience_user_ids("buyers") == [43]
+    bot = _FakeBot()
+    summary = await process_campaigns(bot, now=2100, interval=0, notify_owner=False)
+    assert summary["skipped"] == 1 and summary["sent"] == 1
+    async with db() as s:
+        dels = {d.user_id: d.status
+                for d in (await s.execute(select(BroadcastDelivery))).scalars().all()}
+    assert dels[42] == "SKIPPED" and dels[43] == "SENT"
+    assert [c for c, _t, _k in bot.calls] == [43]
+
+
+async def test_version_update_campaign_flow(db, tmp_path):
+    from broadcasting import process_campaigns
+    from database import BroadcastCampaign, BroadcastDelivery
+    from handlers import owner as owner_mod
+
+    prod = await _add_product(db, tmp_path, name="ابزار نسخه‌دار")  # version در _add_product برابر 1.2
+    other = await _add_product(db, tmp_path, name="محصول دیگر")
+    inv1 = await _paid_invoice(db, user_id=42, delivered_at=1000)
+    inv2 = await _paid_invoice(db, user_id=43, delivered_at=1100)
+    async with db() as s:
+        r1 = await s.get(Invoice, inv1.id)
+        r1.product_id = prod.id
+        r2 = await s.get(Invoice, inv2.id)
+        r2.product_id = other.id
+        await s.commit()
+    cb = _cb(f"pm:{prod.id}:vupdate", user_id=OWNER)
+    await owner_mod.on_manage(cb, _state())
+    prompt_text = cb.message.answer.await_args.args[0]
+    assert "خریداران گذشته: 1 نفر" in prompt_text  # فقط خریدار همین محصول
+    cb_ok = _cb(f"vu:confirm:{prod.id}", user_id=OWNER)
+    cb_ok.message.edit_text = AsyncMock(side_effect=Exception("no edit"))
+    await owner_mod.on_version_update(cb_ok)
+    async with db() as s:
+        camp = (await s.execute(select(BroadcastCampaign))).scalars().one()
+        dels = list((await s.execute(select(BroadcastDelivery))).scalars().all())
+    assert camp.kind == "version_update" and camp.product_id == prod.id and camp.total_count == 1
+    assert [d.user_id for d in dels] == [42]
+    bot = _FakeBot()
+    await process_campaigns(bot, now=2100, interval=0, notify_owner=False)
+    sent_text = bot.calls[0][1]
+    assert "ابزار نسخه‌دار" in sent_text and "1.2" in sent_text
+    assert "خریدهای من" in sent_text and "رایگان" in sent_text
+
+
+async def test_broadcast_admin_fsm_flow(db):
+    from database import BroadcastCampaign, BroadcastDelivery
+
+    await _paid_invoice(db, user_id=42, delivered_at=1000)
+    state = _state()
+    await panel.cmd_broadcast(await _fake_message(panel.BTN_BROADCAST), state)
+    cb = _cb("bc:new", user_id=OWNER)
+    await panel.on_broadcast_admin(cb, state)
+    assert await state.get_state() == panel.BcastAdmin.waiting_text.state
+    await panel.on_bc_text(await _fake_message("تخفیف هفته آینده!"), state)
+    assert await state.get_state() == panel.BcastAdmin.waiting_confirm.state
+    cb_aud = _cb("bc:aud:buyers", user_id=OWNER)
+    cb_aud.message.edit_text = AsyncMock()
+    await panel.on_broadcast_admin(cb_aud, state)
+    cb_confirm = _cb("bc:confirm", user_id=OWNER)
+    cb_confirm.message.edit_text = AsyncMock()
+    await panel.on_broadcast_admin(cb_confirm, state)
+    async with db() as s:
+        camp = (await s.execute(select(BroadcastCampaign))).scalars().one()
+        dels = list((await s.execute(select(BroadcastDelivery))).scalars().all())
+    assert camp.text == "تخفیف هفته آینده!" and camp.audience == "buyers"
+    assert camp.status == "QUEUED"
+    assert [d.user_id for d in dels] == [42]
+    assert await state.get_state() is None

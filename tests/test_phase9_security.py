@@ -25,6 +25,7 @@ BUYER_INTENTIONAL = {
     ("menu", "ask_search"), ("menu", "run_search"), ("menu", "start_ai"), ("menu", "back_to_menu"),
     ("support", "start_support"), ("support", "cancel_support"),
     ("support", "forward_to_owner"), ("support", "buyer_close"),
+    ("panel", "on_broadcast_optout"),  # دکمه‌ی «عدم دریافت» پیام همگانی؛ عمداً برای خریدار است
 }
 
 

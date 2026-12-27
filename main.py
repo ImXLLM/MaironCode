@@ -11,6 +11,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.types import BotCommand, BotCommandScopeChat, BotCommandScopeDefault, ErrorEvent
 
 from backup import run_backup_loop
+from broadcasting import run_broadcast_loop
 from config import BOT_TOKEN
 from database import init_db
 from fsm_storage import DatabaseStorage
@@ -120,6 +121,7 @@ async def main() -> None:
     retention_task = asyncio.create_task(run_retention_loop())
     followup_task = asyncio.create_task(run_followup_loop(bot))
     weekly_task = asyncio.create_task(panel.run_weekly_report_loop(bot))
+    broadcast_task = asyncio.create_task(run_broadcast_loop(bot))
     print("✅ Bot started. Press Ctrl+C to stop.")
     try:
         await dp.start_polling(bot)
@@ -130,6 +132,7 @@ async def main() -> None:
         retention_task.cancel()
         followup_task.cancel()
         weekly_task.cancel()
+        broadcast_task.cancel()
 
 
 if __name__ == "__main__":

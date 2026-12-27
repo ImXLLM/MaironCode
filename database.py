@@ -130,6 +130,52 @@ class ProductReview(Base):
     created_at: int = Column(BigInteger, nullable=False)
 
 
+class BroadcastCampaign(Base):
+    """کمپین پیام همگانی (فاز C)؛ متن و گیرندگان هنگام ساخت اسنپ‌شات می‌شوند و ورکر صف را با سقف نرخ می‌فرستد."""
+
+    __tablename__ = "broadcast_campaigns"
+
+    id: int = Column(Integer, primary_key=True, autoincrement=True)
+    kind: str = Column(String(20), nullable=False, default="broadcast", server_default="broadcast")  # broadcast | version_update
+    audience: str = Column(String(20), nullable=False, default="buyers", server_default="buyers")  # buyers | all
+    text: str = Column(Text, nullable=False)
+    product_id: int | None = Column(ForeignKey("products.id", ondelete="SET NULL"), nullable=True, index=True)
+    status: str = Column(String(20), nullable=False, default="QUEUED", server_default="QUEUED", index=True)  # QUEUED | RUNNING | DONE
+    total_count: int = Column(Integer, nullable=False, default=0, server_default="0")
+    sent_count: int = Column(Integer, nullable=False, default=0, server_default="0")
+    blocked_count: int = Column(Integer, nullable=False, default=0, server_default="0")
+    failed_count: int = Column(Integer, nullable=False, default=0, server_default="0")
+    skipped_count: int = Column(Integer, nullable=False, default=0, server_default="0")
+    created_by: int = Column(BigInteger, nullable=False, default=0, server_default="0")
+    created_at: int = Column(BigInteger, nullable=False)
+    started_at: int | None = Column(BigInteger, nullable=True)
+    finished_at: int | None = Column(BigInteger, nullable=True)
+
+
+class BroadcastDelivery(Base):
+    """وضعیت ارسال هر گیرنده در یک کمپین؛ هر ردیف حداکثر یک‌بار موفق ارسال می‌شود (resume امن بعد از ری‌استارت)."""
+
+    __tablename__ = "broadcast_deliveries"
+    __table_args__ = (UniqueConstraint("campaign_id", "user_id", name="uq_broadcast_delivery_user"),)
+
+    id: int = Column(Integer, primary_key=True, autoincrement=True)
+    campaign_id: int = Column(ForeignKey("broadcast_campaigns.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id: int = Column(BigInteger, nullable=False, index=True)
+    status: str = Column(String(20), nullable=False, default="PENDING", server_default="PENDING", index=True)  # PENDING | SENT | FAILED | BLOCKED | SKIPPED
+    attempts: int = Column(Integer, nullable=False, default=0, server_default="0")
+    last_error: str | None = Column(String(300), nullable=True)
+    sent_at: int | None = Column(BigInteger, nullable=True)
+
+
+class MarketingOptOut(Base):
+    """کاربری که پیام تبلیغاتی/همگانی را نمی‌خواهد؛ هنگام ساخت کمپین و هنگام ارسال دوباره چک می‌شود."""
+
+    __tablename__ = "marketing_optouts"
+
+    user_id: int = Column(BigInteger, primary_key=True)
+    created_at: int = Column(BigInteger, nullable=False)
+
+
 class ProductImage(Base):
     """عکس‌های اضافه‌ی گالری (عکس اصلی/کاور در خود Product است)."""
     __tablename__ = "product_images"
