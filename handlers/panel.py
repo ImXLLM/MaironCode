@@ -3,6 +3,12 @@
 کارهای محصول، فروش، بک‌آپ در همان هندلرهای قبلی می‌مانند؛ این فایل ورودی پنل،
 تیکت‌های باز و جستجوی خریدار را اضافه می‌کند. همه‌ی بخش‌ها فقط برای مالک هستند.
 """
+import asyncio
+import logging
+import shutil
+import tempfile
+from pathlib import Path
+
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -17,18 +23,30 @@ from sqlalchemy import func, select
 from database import SupportTicket, get_session
 from handlers import support
 from handlers.keyboards import (
+    BTN_DATABASE,
     BTN_HEALTH,
     BTN_LOOKUP,
     BTN_PANEL,
     BTN_TICKETS,
     BTN_TREASURY,
+    DbRestore,
     Lookup,
     main_menu_keyboard,
     panel_keyboard,
 )
-from backup import DB_HEARTBEAT, FULL_HEARTBEAT
+from backup import (
+    DB_HEARTBEAT,
+    FULL_HEARTBEAT,
+    backup_key,
+    database_has_any_data,
+    decrypt_file,
+    missing_backup_files,
+    restore_archive,
+    run_backup_once,
+)
 from handlers.owner import is_owner
 from monitoring import fmt_age
+from retention import storage_report
 from payments.health import read_status
 from payments.models import Invoice
 from payments.networks import load_networks
@@ -38,10 +56,122 @@ from payments.usdt import format_micro
 from payments.worker import MAX_DELIVERY_ATTEMPTS
 from timeutil import fmt_local, now_ts
 
+log = logging.getLogger("panel")
+
 router = Router()
 TICKET_LIST_LIMIT = 10
 LOOKUP_RECENT = 5
 DENIED = "این بخش فقط برای مالک فروشگاه است."
+# سقف دانلود فایل توسط بات تلگرام (همان سقف فرم مالک)؛ بازیابی بزرگ‌تر از این با دستور CLI است.
+RESTORE_MAX_BYTES = 20 * 1024 * 1024
+
+_RESTORE_BLOCKED = (
+    "⛔ بازیابی متوقف شد: دیتابیس فعلی خالی نیست.\n\n"
+    "برای اینکه حتی یک بایت از داده‌ها خراب نشود، بازیابی فقط روی دیتابیس کاملاً خالی انجام می‌شود "
+    "(مثلاً اکانت جدید Railway بعد از مهاجرت).\n"
+    "اگر می‌خواهی از همین دیتابیس نسخه امن داشته باشی، دکمه «دانلود بک‌آپ کامل» را بزن."
+)
+
+_RESTORE_HELP = (
+    "📋 بازیابی فایل‌های بزرگ روی سرور (وقتی از سقف تلگرام بزرگ‌ترند):\n\n"
+    "1) همه تکه‌ها را کنار هم بچسبان:\n"
+    "cat shop-backup-*.part* > shop-backup.tar.gz.enc\n"
+    "2) با همان کلید بک‌آپت رمزگشایی کن:\n"
+    "python backup.py decrypt shop-backup.tar.gz.enc shop-backup.tar.gz\n"
+    "3) روی دیتابیس خالی بازیابی کن:\n"
+    "python backup.py restore shop-backup.tar.gz\n\n"
+    "شرایط ایمنی: دیتابیس مقصد باید کاملاً خالی باشد؛ بازیابی روی دیتابیس پر خودش متوقف می‌شود. "
+    "صحت فایل را با SHA-256 روی کپشن آخرین تکه چک کن."
+)
+
+
+def _fmt_bytes(n: int | None) -> str:
+    if n is None:
+        return "نامشخص"
+    n = int(n)
+    if n < 1024:
+        return f"{n} B"
+    if n < 1_000_000:
+        return f"{n / 1024:.1f} KB"
+    if n < 1_000_000_000:
+        return f"{n / 1_000_000:.2f} MB"
+    return f"{n / 1_000_000_000:.2f} GB"
+
+
+def _pct(used: int, quota: int) -> int:
+    return int(round(used / quota * 100)) if quota else 0
+
+
+def _bar(used: int, quota: int) -> str:
+    filled = min(10, max(0, round(used / quota * 10))) if quota else 0
+    return "▓" * filled + "░" * (10 - filled)
+
+
+def _storage_lines(rep: dict) -> list[str]:
+    """دو خط همیشه‌جلوی‌چشم پنل: باقی‌مانده دیتابیس و فایل‌ها از سقف ۵۰۰MB."""
+    quota_mb = rep.get("quota_mb", 500)
+    quota = int(rep.get("quota_bytes") or 0)
+    lines = []
+    db_bytes = rep.get("db_bytes")
+    if db_bytes is None:
+        lines.append(f"🗄 دیتابیس: نامشخص (سقف {quota_mb}MB)")
+    else:
+        lines.append(
+            f"🗄 دیتابیس: {_fmt_bytes(db_bytes)} از {quota_mb}MB | "
+            f"باقی‌مانده: {_fmt_bytes(rep.get('db_remaining_bytes'))} {_bar(int(db_bytes), quota)} {_pct(int(db_bytes), quota)}٪"
+        )
+    files_used = int(rep.get("files_used_bytes") or 0)
+    lines.append(
+        f"📁 فایل‌ها روی Volume: {_fmt_bytes(files_used)} از {quota_mb}MB | "
+        f"باقی‌مانده: {_fmt_bytes(rep.get('files_remaining_bytes'))} {_bar(files_used, quota)} {_pct(files_used, quota)}٪"
+    )
+    return lines
+
+
+def _render_storage_text(rep: dict) -> str:
+    quota = int(rep.get("quota_bytes") or 0)
+    lines = ["🗄 مدیریت دیتابیس و فضا", *_storage_lines(rep), ""]
+    lines.append(f"• فایل محصولات: {_fmt_bytes(rep.get('products_bytes'))} ({rep.get('products_count', 0)} فایل)")
+    lines.append(f"• عکس‌ها: {_fmt_bytes(rep.get('images_bytes'))} ({rep.get('images_count', 0)} فایل)")
+    if rep.get("archives_count"):
+        lines.append(f"• آرشیوهای سرد retention (داخل پوشه محصول): {_fmt_bytes(rep.get('archives_bytes'))} ({rep.get('archives_count', 0)} فایل)")
+    if rep.get("other_bytes"):
+        lines.append(f"• سایر فایل‌های Volume: {_fmt_bytes(rep.get('other_bytes'))}")
+    if rep.get("fs_total_bytes"):
+        lines.append(f"• دیسک Volume: آزاد {_fmt_bytes(rep.get('fs_free_bytes'))} از {_fmt_bytes(rep.get('fs_total_bytes'))}")
+    total_rows = sum(int(v) for v in (rep.get("tables") or {}).values())
+    lines.append(f"• مجموع ردیف جدول‌ها: {total_rows:,}")
+    db_bytes = rep.get("db_bytes")
+    if (db_bytes is not None and quota and int(db_bytes) > quota * 0.9) or int(rep.get("files_used_bytes") or 0) > quota * 0.9:
+        lines.append("")
+        lines.append("⚠️ فضا رو به اتمام است؛ قبل از پرشدن، بک‌آپ کامل بگیر و مهاجرت/ارتقا را برنامه‌ریزی کن.")
+    return "\n".join(lines)
+
+
+def _db_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⬇️ دانلود بک‌آپ کامل", callback_data="db:full"),
+         InlineKeyboardButton(text="⬇️ فقط دیتابیس", callback_data="db:only")],
+        [InlineKeyboardButton(text="⬆️ بازیابی از فایل", callback_data="db:restore"),
+         InlineKeyboardButton(text="📋 راهنمای سرور", callback_data="db:help")],
+        [InlineKeyboardButton(text="🔄 بروزرسانی آمار", callback_data="db:refresh")],
+        [InlineKeyboardButton(text="⬅️ بازگشت به پنل", callback_data="panel:home")],
+    ])
+
+
+def _restore_confirm_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="✅ ادامه؛ فایل بک‌آپ را می‌فرستم", callback_data="db:restore_go")],
+        [InlineKeyboardButton(text="✖️ انصراف", callback_data="db:restore_cancel")],
+    ])
+
+
+async def _safe_storage_report() -> dict | None:
+    try:
+        return await storage_report()
+    except Exception:  # noqa: BLE001 - آمار فضا نباید بازشدن پنل را بکشد
+        log.warning("storage report failed", exc_info=True)
+        return None
 
 
 @router.message(Command("panel"))
@@ -51,7 +181,11 @@ async def open_panel(message: Message, state: FSMContext) -> None:
     if not is_owner(message.from_user.id):
         await message.answer(DENIED, reply_markup=main_menu_keyboard(message.from_user.id))
         return
-    await message.answer("🛠 پنل مدیریت", reply_markup=panel_keyboard())
+    text = "🛠 پنل مدیریت"
+    rep = await _safe_storage_report()
+    if rep:
+        text += "\n" + "\n".join(_storage_lines(rep))
+    await message.answer(text, reply_markup=panel_keyboard())
 
 
 @router.message(F.text == BTN_TICKETS)
@@ -188,6 +322,188 @@ async def show_health(message: Message, state: FSMContext) -> None:
     await message.answer("\n".join(lines), reply_markup=panel_keyboard())
 
 
+@router.message(F.text == BTN_DATABASE)
+async def show_database(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    if not is_owner(message.from_user.id):
+        await message.answer(DENIED, reply_markup=main_menu_keyboard(message.from_user.id))
+        return
+    rep = await _safe_storage_report()
+    text = _render_storage_text(rep) if rep else "🗄 مدیریت دیتابیس و فضا\nآمار فضا موقتاً در دسترس نیست."
+    await message.answer(text, reply_markup=_db_keyboard())
+
+
+@router.callback_query(F.data == "panel:home")
+async def panel_home(cb: CallbackQuery, state: FSMContext) -> None:
+    if not is_owner(cb.from_user.id):
+        await cb.answer("این بخش فقط برای مالک است.", show_alert=True)
+        return
+    await state.clear()
+    text = "🛠 پنل مدیریت"
+    rep = await _safe_storage_report()
+    if rep:
+        text += "\n" + "\n".join(_storage_lines(rep))
+    await cb.message.answer(text, reply_markup=panel_keyboard())
+    await cb.answer()
+
+
+@router.callback_query(F.data.startswith("db:"))
+async def db_action(cb: CallbackQuery, state: FSMContext) -> None:
+    if not is_owner(cb.from_user.id):
+        await cb.answer("این بخش فقط برای مالک است.", show_alert=True)
+        return
+    data = cb.data or ""
+    if data == "db:refresh":
+        rep = await _safe_storage_report()
+        text = _render_storage_text(rep) if rep else "🗄 مدیریت دیتابیس و فضا\nآمار فضا موقتاً در دسترس نیست."
+        await cb.message.answer(text, reply_markup=_db_keyboard())
+        await cb.answer("آمار به‌روزرسانی شد")
+        return
+    if data in ("db:full", "db:only"):
+        include_files = data == "db:full"
+        label = "کامل (دیتابیس + فایل‌ها)" if include_files else "فقط دیتابیس"
+        await cb.answer(f"در حال ساخت بک‌آپ {label}...")
+        try:
+            result = await run_backup_once(cb.bot, cb.from_user.id, include_files=include_files)
+        except Exception:  # noqa: BLE001 - خطای بک‌آپ باید به مالک نشان داده شود
+            log.exception("manual backup from db panel failed")
+            await cb.message.answer("⚠️ بک‌آپ ناموفق بود؛ لاگ سرور را بررسی کنید.")
+            return
+        if result.get("sent"):
+            extra = f"⚠️ فایل مفقود: {len(result.get('missing') or [])}\n" if result.get("missing") else ""
+            await cb.message.answer(
+                f"✅ بک‌آپ {label} ارسال شد ({result.get('parts', 0)} تکه).\n{extra}"
+                "آن را روی سیستم خودت دانلود و نگه دار.",
+                reply_markup=_db_keyboard(),
+            )
+        else:
+            await cb.message.answer("⚠️ بک‌آپ ارسال نشد؛ احتمالاً BACKUP_ENCRYPTION_KEY تنظیم نیست.", reply_markup=_db_keyboard())
+        return
+    if data == "db:restore":
+        if await database_has_any_data():
+            await cb.message.answer(_RESTORE_BLOCKED, reply_markup=_db_keyboard())
+            await cb.answer("دیتابیس خالی نیست", show_alert=True)
+            return
+        await state.set_state(DbRestore.confirming)
+        await cb.message.answer(
+            "⬆️ بازیابی از فایل بک‌آپ\n\n"
+            "دیتابیس فعلی خالی است و بازیابی روی آن انجام می‌شود. برای اینکه هیچ داده‌ای گم نشود:\n"
+            "• فقط فایل بک‌آپ کامل (دیتابیس + فایل‌ها) بفرست؛\n"
+            "• اگر فایلی از محصول داخل بک‌آپ یا روی Volume نباشد، بازیابی قبل از شروع متوقف می‌شود؛\n"
+            "• فایل یک‌تکه تا ۲۰MB در تلگرام قابل ارسال است؛ بزرگ‌تر را با راهنمای سرور بازیابی کن.\n\n"
+            "ادامه می‌دهی؟",
+            reply_markup=_restore_confirm_keyboard(),
+        )
+        await cb.answer()
+        return
+    if data == "db:restore_go":
+        if await database_has_any_data():
+            await state.clear()
+            await cb.message.answer(_RESTORE_BLOCKED, reply_markup=_db_keyboard())
+            await cb.answer("دیتابیس خالی نیست", show_alert=True)
+            return
+        await state.set_state(DbRestore.waiting_file)
+        await cb.message.answer(
+            "📤 حالا فایل بک‌آپ را همین‌جا بفرست:\n"
+            "• فایل کامل یک‌تکه: shop-backup-....tar.gz\n"
+            "• یا نسخه رمزشده یک‌تکه: shop-backup-....tar.gz.enc\n"
+            "فایل‌های تکه‌تکه (.part...) را در تلگرام نمی‌شود چسباند؛ برای آن‌ها از «راهنمای سرور» استفاده کن.",
+        )
+        await cb.answer()
+        return
+    if data == "db:restore_cancel":
+        await state.clear()
+        rep = await _safe_storage_report()
+        text = _render_storage_text(rep) if rep else "🗄 مدیریت دیتابیس و فضا\nآمار فضا موقتاً در دسترس نیست."
+        await cb.message.answer(text, reply_markup=_db_keyboard())
+        await cb.answer("بازیابی لغو شد")
+        return
+    if data == "db:help":
+        await cb.message.answer(_RESTORE_HELP, reply_markup=_db_keyboard())
+        await cb.answer()
+        return
+    await cb.answer("دکمه ناشناخته است.")
+
+
+@router.message(DbRestore.waiting_file, F.document)
+async def receive_db_restore_file(message: Message, state: FSMContext) -> None:
+    if not is_owner(message.from_user.id):
+        await state.clear()
+        await message.answer(DENIED, reply_markup=main_menu_keyboard(message.from_user.id))
+        return
+    await state.clear()  # هر تلاش یک بار مصرف است؛ مالک می‌تواند دوباره از پنل شروع کند
+    doc = message.document
+    if doc is None:
+        return
+    if doc.file_size and doc.file_size > RESTORE_MAX_BYTES:
+        await message.answer(
+            "⚠️ این فایل از سقف ارسال به بات (۲۰MB) بزرگ‌تر است و بازیابی متوقف شد.\n"
+            "برای مهاجرت، همین فایل را با راهنمای سرور روی دیتابیس خالی بازیابی کن.",
+            reply_markup=_db_keyboard(),
+        )
+        return
+    tmpdir = tempfile.mkdtemp(prefix="db_restore_")
+    try:
+        if await database_has_any_data():
+            await message.answer(_RESTORE_BLOCKED, reply_markup=_db_keyboard())
+            return
+        raw_name = Path(doc.file_name or "backup.bin").name
+        lower = raw_name.lower()
+        if lower.endswith(".tar.gz.enc"):
+            suffix = ".tar.gz.enc"
+        elif lower.endswith(".tar.gz"):
+            suffix = ".tar.gz"
+        else:
+            await message.answer(
+                "⚠️ فقط فایل بک‌آپ یک‌تکه با پسوند .tar.gz یا .tar.gz.enc قبول می‌شود.\n"
+                "فایل‌های .part را با راهنمای سرور بچسبان و بازیابی کن.",
+                reply_markup=_db_keyboard(),
+            )
+            return
+        src = Path(tmpdir) / f"upload{suffix}"
+        await message.bot.download(doc, destination=src)
+        if suffix == ".tar.gz.enc":
+            key = backup_key()
+            if key is None:
+                await message.answer("⚠️ BACKUP_ENCRYPTION_KEY تنظیم نیست؛ فایل رمزشده باز نشد.", reply_markup=_db_keyboard())
+                return
+            tar_path = Path(tmpdir) / "upload.tar.gz"
+            await asyncio.to_thread(decrypt_file, src, tar_path, key)
+        else:
+            tar_path = src
+        missing = await asyncio.to_thread(missing_backup_files, tar_path)
+        if missing:
+            await message.answer(
+                "⛔ بازیابی متوقف شد؛ این بک‌آپ کامل نیست و شروعش باعث گم‌شدن فایل می‌شد:\n"
+                f"تعداد فایل مفقود: {len(missing)}\n"
+                + "\n".join(f"• {m}" for m in missing[:10])
+                + "\n\nبک‌آپ کامل بگیر (دکمه دانلود بک‌آپ کامل) و همان را بفرست.",
+                reply_markup=_db_keyboard(),
+            )
+            return
+        counts = await restore_archive(tar_path)
+        total_rows = sum(int(v) for v in counts.values())
+        lines = [
+            "✅ بازیابی انجام شد.",
+            f"• مجموع ردیف‌های برگردانده‌شده: {total_rows:,}",
+            f"• محصولات: {counts.get('products', 0)}",
+        ]
+        rep = await _safe_storage_report()
+        if rep:
+            lines.append("")
+            lines.extend(_storage_lines(rep))
+        await message.answer("\n".join(lines), reply_markup=_db_keyboard())
+    except Exception:  # noqa: BLE001 - مالک باید بفهمد بازیابی انجام نشده است
+        log.exception("db restore from telegram failed")
+        await message.answer(
+            "⚠️ بازیابی انجام نشد و دیتابیس دست‌نخورده ماند.\n"
+            "علت می‌تواند خراب‌بودن فایل، تکه‌تکه‌بودن آن یا ناسازگاری نسخه باشد؛ لاگ سرور را بررسی کنید.",
+            reply_markup=_db_keyboard(),
+        )
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 @router.message(Command("status"))
 async def cmd_status(message: Message, state: FSMContext) -> None:
     """وضعیت یک‌نگاهه برای مالک: worker پرداخت، بک‌آپ‌ها، فاکتورهای گیرکرده، خزانه، RPC امروز."""
@@ -216,6 +532,10 @@ async def cmd_status(message: Message, state: FSMContext) -> None:
             lines.append(f"💾 {label}: هنوز بک‌آپ موفق ثبت نشده")
         if bst.last_error:
             lines.append(f"   آخرین خطا: {bst.last_error}")
+
+    rep = await _safe_storage_report()
+    if rep:
+        lines.extend(_storage_lines(rep))
 
     async with get_session() as s:
         stuck = (await s.execute(

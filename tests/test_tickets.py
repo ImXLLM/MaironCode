@@ -211,7 +211,8 @@ async def test_panel_is_owner_only(db, owner_env):
     assert "فقط برای مالک" in m.answer.await_args.args[0]
     owner = _msg(kb.BTN_PANEL, user_id=OWNER)
     await panel.open_panel(owner, _state())
-    assert owner.answer.await_args.args[0] == "🛠 پنل مدیریت"
+    assert owner.answer.await_args.args[0].startswith("🛠 پنل مدیریت")
+    assert "باقی‌مانده" in owner.answer.await_args.args[0]  # حجم باقی‌مانده همیشه جلوی چشم مالک است
 
 
 @pytest.mark.asyncio

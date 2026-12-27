@@ -12,6 +12,8 @@
 4. ردیف‌های FSM خالی‌مانده‌ی قدیمی (پیش‌فرض ۳۰ روز) همیشه پاک می‌شوند — state مکالمه
    داده‌ی مالی نیست.
 5. گزارش رشد: شمار ردیف هر جدول + حجم دیتابیس به‌صورت خط لاگ ساخت‌یافته (مقایسه در فاز ۱۱).
+6. گزارش فضا برای پنل مالک: حجم دیتابیس و فایل‌های Volume در برابر سقف ۵۰۰MB
+   پلن رایگان (`VOLUME_QUOTA_MB`)، با باقی‌مانده‌ی هر دو — همیشه جلوی چشم مالک.
 
 ایمنی حذف: بک‌آپ کامل فقط فایل‌های سطح بالای پوشه محصول را برمی‌دارد، پس فایل آرشیو
 مستقیم داخل همان پوشه نوشته می‌شود تا خودکار داخل بک‌آپ کامل بیفتد. صادرات و حذف در دو
@@ -25,7 +27,9 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 from datetime import datetime, timezone
+from pathlib import Path
 from pathlib import Path
 
 from sqlalchemy import delete, func, select
@@ -236,6 +240,123 @@ async def growth_report() -> dict:
     report = {"at": now_ts(), "total_bytes": total_bytes, "tables": counts}
     log.info("db_growth total_bytes=%s tables=%s", total_bytes,
              json.dumps(counts, sort_keys=True))
+    return report
+
+
+def _dir_usage(path: Path) -> tuple[int, int]:
+    """(بایت، تعداد فایل) بازگشتیِ یک پوشه؛ خطای یک فایل کل گزارش را خراب نمی‌کند."""
+    total = 0
+    count = 0
+    if not path.exists():
+        return 0, 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += Path(root, name).stat().st_size
+                count += 1
+            except OSError:
+                continue
+    return total, count
+
+
+def _archive_usage(product_dir: Path) -> tuple[int, int]:
+    """حجم آرشیوهای سرد retention در سطح بالای پوشه محصول (همان‌جا نوشته می‌شوند)."""
+    total = 0
+    count = 0
+    if not product_dir.exists():
+        return 0, 0
+    for f in product_dir.iterdir():
+        try:
+            if f.is_file() and f.name.startswith("retention-") and (
+                    f.name.endswith(".jsonl.gz") or f.name.endswith(".manifest.json")):
+                total += f.stat().st_size
+                count += 1
+        except OSError:
+            continue
+    return total, count
+
+
+def _top_level_usage(root: Path, skip_dirs: tuple[Path, ...]) -> int:
+    """حجم فایل‌های مستقیم زیر root (به‌جز پوشه‌های محصول/عکس)؛ برای «سایر» خارج از /data."""
+    total = 0
+    if not root.exists():
+        return 0
+    skip = {str(p) for p in skip_dirs}
+    for entry in root.iterdir():
+        try:
+            if entry.is_file() and str(entry.parent) not in skip:
+                total += entry.stat().st_size
+        except OSError:
+            continue
+    return total
+
+
+def _disk_usage(path: Path) -> tuple[int | None, int | None]:
+    """(کل، آزاد) دیسکِ شامل path؛ نزدیک‌ترین والد موجود را امتحان می‌کند."""
+    probe = path
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    try:
+        usage = shutil.disk_usage(probe)
+        return int(usage.total), int(usage.free)
+    except OSError:
+        return None, None
+
+
+async def storage_report(storage_dir: Path | None = None, image_dir: Path | None = None,
+                         quota_mb: int | None = None) -> dict:
+    """گزارش فضای دیتابیس + Volume فایل‌ها در برابر سقف پلن رایگان (۵۰۰MB پیش‌فرض).
+
+    دیتابیس (Postgres/SQLite) و فایل‌های روی Volume دو سطل جدا هستند؛ برای هر دو
+    «باقی‌مانده از سقف» برگردانده می‌شود تا مالک همیشه بداند چقدر جا دارد.
+    """
+    quota = int(quota_mb) if quota_mb is not None else _env_int("VOLUME_QUOTA_MB", 500)
+    if quota <= 0:
+        quota = 500
+    quota_bytes = quota * 1_000_000
+
+    try:
+        growth = await growth_report()
+        db_bytes = growth.get("total_bytes")
+        table_counts = growth.get("tables") or {}
+    except Exception:  # noqa: BLE001 - گزارش فضا نباید پنل را بکشد؛ مالک «نامشخص» می‌بیند
+        log.warning("storage_report: growth_report failed", exc_info=True)
+        db_bytes = None
+        table_counts = {}
+
+    prod_dir = Path(storage_dir) if storage_dir is not None else Path(catalog.DEFAULT_STORAGE_DIR)
+    img_dir = Path(image_dir) if image_dir is not None else catalog.image_dir()
+    volume_root = img_dir.parent if img_dir.parent == prod_dir.parent else prod_dir.parent
+
+    products_bytes, products_count = await asyncio.to_thread(_dir_usage, prod_dir)
+    images_bytes, images_count = await asyncio.to_thread(_dir_usage, img_dir)
+    archives_bytes, archives_count = await asyncio.to_thread(_archive_usage, prod_dir)
+    if str(volume_root) == "/data":
+        root_bytes, _root_count = await asyncio.to_thread(_dir_usage, volume_root)
+    else:
+        # خارج از Railway کل دیسک را اسکن نکن؛ فقط فایل‌های هم‌سطح پوشه‌های محصول/عکس «سایر»اند
+        other_top = await asyncio.to_thread(_top_level_usage, volume_root, (prod_dir, img_dir))
+        root_bytes = products_bytes + images_bytes + other_top
+    fs_total, fs_free = await asyncio.to_thread(_disk_usage, volume_root)
+
+    files_used = max(root_bytes, products_bytes + images_bytes)
+    quota_i = int(quota_bytes)
+    report = {
+        "at": now_ts(),
+        "quota_mb": quota,
+        "quota_bytes": quota_i,
+        "db_bytes": db_bytes,
+        "db_remaining_bytes": max(quota_i - int(db_bytes), 0) if db_bytes is not None else None,
+        "files_used_bytes": files_used,
+        "files_remaining_bytes": max(quota_i - files_used, 0),
+        "products_bytes": products_bytes, "products_count": products_count,
+        "images_bytes": images_bytes, "images_count": images_count,
+        "archives_bytes": archives_bytes, "archives_count": archives_count,
+        "other_bytes": max(files_used - products_bytes - images_bytes, 0),
+        "volume_root": str(volume_root),
+        "fs_total_bytes": fs_total, "fs_free_bytes": fs_free,
+        "tables": table_counts,
+    }
     return report
 
 

@@ -332,6 +332,48 @@ async def run_backup_loop(bot: Bot, owner_id: int | None, interval: int | None =
 
 # ---------- بازیابی ----------
 
+async def database_has_any_data() -> bool:
+    """True اگر هر جدولی دست‌کم یک ردیف داشته باشد (بازیابی فقط روی دیتابیس خالی امن است)."""
+    async with database.async_session() as s:
+        for table in Base.metadata.sorted_tables:
+            if (await s.execute(select(table).limit(1))).first() is not None:
+                return True
+    return False
+
+
+def missing_backup_files(archive: Path, storage_dir: Path | None = None,
+                         image_dir: Path | None = None) -> list[str]:
+    """فایل‌های ارجاع‌شده در db.json که نه در آرشیو هستند و نه روی Volume مقصد.
+
+    بازیابیِ بک‌آپ فقط-دیتابیس روی Volume خالی، محصولات را با file_path=None برمی‌گرداند؛
+    پنل مالک قبل از بازیابی با این چک جلوی گم‌شدن حتی یک فایل را می‌گیرد.
+    """
+    storage_dir = storage_dir or _product_dir()
+    image_dir = image_dir or _image_dir()
+    with tarfile.open(archive, "r:gz") as tar:
+        names = {n.lstrip("./") for n in tar.getnames()}
+        member = tar.extractfile("db.json")
+        if member is None:
+            raise ValueError("db.json در آرشیو نیست؛ این فایل بک‌آپ نیست")
+        payload = json.loads(member.read().decode("utf-8"))
+    tables = payload.get("tables") or {}
+    missing: list[str] = []
+
+    def _check(old_path: str | None, arc_prefix: str, dest_dir: Path) -> None:
+        if not old_path:
+            return
+        name = Path(old_path).name
+        if f"{arc_prefix}/{name}" not in names and not (dest_dir / name).exists():
+            missing.append(f"{arc_prefix}/{name}")
+
+    for prod in tables.get("products", []):
+        _check(prod.get("file_path"), "files/products", storage_dir)
+        _check(prod.get("image_path"), "files/images", image_dir)
+    for img in tables.get("product_images", []):
+        _check(img.get("image_path"), "files/images", image_dir)
+    return missing
+
+
 async def restore_archive(archive: Path, storage_dir: Path | None = None,
                           image_dir: Path | None = None) -> dict:
     """روی دیتابیس خالی بازیابی می‌کند. اگر جدول‌ها داده داشته باشند، متوقف می‌شود."""
