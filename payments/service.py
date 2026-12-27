@@ -164,7 +164,7 @@ async def validate_coupon(code: str, user_id: int, base_micro: int, now: int | N
                 raise PaymentError("ظرفیت این کد تخفیف تکمیل شده است.")
         disc = coupon_discount_micro(int(base_micro), coupon)
         if int(base_micro) - disc < COUPON_FLOOR_MICRO:
-            raise PaymentError("مبلغ پس از تخفیف کمتر از حد نصاب است (حداقل ۰٫۵ USDT). مبلغ بدون کد صادر می‌شود.")
+            raise PaymentError("مبلغ پس از تخفیف کمتر از حد نصاب است (حداقل ۰٫۵ USDT)؛ با این کد فاکتور صادر نمی‌شود.")
         return coupon
 
 

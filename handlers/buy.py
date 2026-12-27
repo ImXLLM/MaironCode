@@ -79,7 +79,7 @@ def buy_keyboard(product_id: int, *, has_related: bool = False, reviews_count: i
          InlineKeyboardButton(text="🤖 سوال درباره این محصول", callback_data=f"pai:{product_id}")],
     ]
     if show_coupon:
-        rows.append([InlineKeyboardButton(text="🏷 کد تخفیف دارم", callback_data=f"cpn:{product_id}")])
+        rows.append([InlineKeyboardButton(text="🏷 کد تخفیف دارم", callback_data=f"cpni:{product_id}")])
     if has_related:
         rows.append([InlineKeyboardButton(text="🔗 محصولات مرتبط", callback_data=f"rel:{product_id}")])
     if reviews_count:
@@ -774,7 +774,7 @@ async def on_product_reviews(cb: CallbackQuery) -> None:
     await cb.message.answer(f"💬 نظرات خریداران:\n\n{body}"[:4000])
 
 
-@router.callback_query(F.data.startswith("cpn:"))
+@router.callback_query(F.data.startswith("cpni:"))
 async def on_coupon_start(cb: CallbackQuery, state: FSMContext) -> None:
     raw = (cb.data or "").split(":", 1)[1] if ":" in (cb.data or "") else ""
     if not raw.isdigit():
